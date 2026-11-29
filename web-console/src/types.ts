@@ -104,6 +104,28 @@ export interface GroupPolicy {
   qaModeEnabled?: boolean;
   /** 答疑模式到期时间（epoch ms）；0 表示不限时 */
   qaModeExpiresAt?: number;
+  /** 群激活默认关闭，需按群开启 */
+  activationEnabled?: boolean;
+  /** @ 或成功回复后的激活续期时长（秒），默认 300 */
+  activationTtlSeconds?: number;
+  /** 激活判官置信度阈值，默认 0.7 */
+  activationConfidence?: number;
+  /** 激活判官防抖等待（毫秒），默认 1500 */
+  activationDebounceMs?: number;
+  /** 激活判官调用超时（毫秒），默认 4000 */
+  activationJudgeTimeoutMs?: number;
+  /** 激活判官使用的模型角色，默认 proactive */
+  activationModelRole?: 'proactive' | 'default';
+  /** 单个激活窗口最大回复次数，0 表示不限 */
+  activationMaxReplies?: number;
+  /** 激活回复窗口时长（秒），默认 600 */
+  activationReplyWindowSeconds?: number;
+  /** 激活回复锁定时长（秒），默认 180 */
+  activationReplyLockSeconds?: number;
+  /** 定时任务成功回复后续期，默认关闭 */
+  activationRefreshOnScheduled?: boolean;
+  /** 影子模式只运行判官判定并记录，不新增回复 */
+  activationShadowMode?: boolean;
 }
 
 export type DefaultGroupPolicy = Omit<GroupPolicy, 'conversationId'>;
@@ -132,6 +154,38 @@ export interface GroupDirectorySyncResult {
   syncedAt: string;
 }
 
+export interface GroupActivationRuntime {
+  active: boolean;
+  expiresAt: number | null;
+  remainingSeconds: number;
+  replyCount: number;
+  generation: number;
+  lastAtSenderNick: string | null;
+  lastTargetNick: string | null;
+  activatedAt: number | null;
+  lastReplyAt: number | null;
+  lastTrigger: 'at' | 'reply' | null;
+}
+
+export interface ActivationDecisionRecord {
+  at: number;
+  conversationId: string;
+  messageId: string;
+  senderNick: string;
+  messageSnippet: string;
+  outcome: string;
+  handled: boolean;
+  shadow: boolean;
+  threshold?: number;
+  verdict?: {
+    directed: boolean;
+    needsReply: boolean;
+    confidence: number;
+    intent: string;
+    reason: string;
+  };
+}
+
 export interface KnownGroup {
   conversationId: string;
   title: string | null;
@@ -146,6 +200,7 @@ export interface KnownGroup {
   /** 该群是否有独立策略行；false 表示用全局默认 */
   policyOverridden?: boolean;
   policy?: GroupPolicy;
+  activationRuntime?: GroupActivationRuntime;
 }
 
 export interface GroupTraceStat {

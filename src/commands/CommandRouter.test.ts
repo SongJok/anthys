@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { CommandRouter, parseCommand, type CommandRuntime } from './CommandRouter.js';
 import type { InboundMessage } from '../types/core.js';
 
@@ -170,6 +170,38 @@ describe('CommandRouter', () => {
   it('普通文本不拦截', async () => {
     const { router } = runtime();
     expect(await router.tryHandle(message({ text: '你好' }))).toBe(false);
+  });
+
+  it('投递前校验失主时抑制回复，成功回复后通知 lease', async () => {
+    const denied = runtime();
+    await denied.router.tryHandle(message({ text: '/help' }), async () => false);
+    expect(denied.replies).toEqual([]);
+
+    const allowed = runtime();
+    const onReply = vi.fn(async () => {});
+    await allowed.router.tryHandle(message({ text: '/help' }), async () => true, onReply);
+    expect(allowed.replies).toHaveLength(1);
+    expect(onReply).toHaveBeenCalledOnce();
+  });
+
+  it('命令回复发送失败或抛错时不登记已投递', async () => {
+    const failed = runtime({ reply: async () => false });
+    const failedMarker = vi.fn(async () => {});
+    await expect(failed.router.tryHandle(
+      message({ text: '/help' }),
+      async () => true,
+      failedMarker,
+    )).resolves.toBe(true);
+    expect(failedMarker).not.toHaveBeenCalled();
+
+    const broken = runtime({ reply: async () => { throw new Error('send failed'); } });
+    const brokenMarker = vi.fn(async () => {});
+    await expect(broken.router.tryHandle(
+      message({ text: '/help' }),
+      async () => true,
+      brokenMarker,
+    )).rejects.toThrow('send failed');
+    expect(brokenMarker).not.toHaveBeenCalled();
   });
 
   it('/help /status /trace 返回文本', async () => {

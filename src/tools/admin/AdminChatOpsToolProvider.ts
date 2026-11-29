@@ -12,13 +12,33 @@ import type {
   ReActTraceStore,
 } from '../../types/admin-and-console.js';
 import type { GroupBystanderPolicy } from '../../types/bystander-and-memory.js';
+import type { GroupActivationRegistry } from '../../bystander/GroupActivationRegistry.js';
+import type { ActivationDecisionLog } from '../../bystander/ActivationDecisionLog.js';
+import { normalizeActivationPolicy } from '../../types/bystander-and-memory.js';
 import { startOfShanghaiDay } from '../../time/shanghaiTime.js';
+
+export type AdminActivationRegistryPort = Pick<
+  GroupActivationRegistry,
+  'getActive' | 'close'
+>;
+
+export type AdminActivationDecisionsPort = Pick<ActivationDecisionLog, 'list'>;
 
 export interface AdminChatOpsDeps {
   configCenter: DynamicConfigCenter;
   mcp: McpAdminPort;
   traces: ReActTraceStore;
   groups: GroupDirectory;
+  /** 当前已订阅旁听长连接的群 */
+  listeningGroups?: () => Iterable<string>;
+  /** 群激活运行态查询与手动关闭端口（支持惰性 getter） */
+  activationRegistry?:
+    | AdminActivationRegistryPort
+    | (() => AdminActivationRegistryPort | null);
+  /** 最近群激活/影子判定记录查询端口（支持惰性 getter） */
+  activationDecisions?:
+    | AdminActivationDecisionsPort
+    | (() => AdminActivationDecisionsPort | null);
   /** 机器人向指定群投递 Markdown 文本的通道 */
   groupText: {
     sendGroupText(input: {
@@ -74,9 +94,50 @@ function optionalNumber(
 ): number | undefined {
   const value = args[key];
   if (value === undefined || value === null) return undefined;
-  const parsed = typeof value === 'number' ? value : Number(value);
-  if (!Number.isFinite(parsed)) throw new Error(`参数 ${key} 必须是数字`);
-  return parsed;
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  throw new Error(`参数 ${key} 必须是数字`);
+}
+
+function optionalActivationPolicyPatch(
+  args: Record<string, unknown>,
+): Partial<GroupBystanderPolicy> {
+  const activationModelRole = optionalString(args, 'activationModelRole');
+  if (
+    activationModelRole !== undefined &&
+    activationModelRole !== 'proactive' &&
+    activationModelRole !== 'default'
+  ) {
+    throw new Error('activationModelRole 仅支持 proactive 或 default');
+  }
+  const patch: Partial<GroupBystanderPolicy> = {};
+  for (const key of [
+    'activationEnabled',
+    'activationRefreshOnScheduled',
+    'activationShadowMode',
+  ] as const) {
+    const value = optionalBoolean(args, key);
+    if (value !== undefined) patch[key] = value;
+  }
+  for (const key of [
+    'activationTtlSeconds',
+    'activationConfidence',
+    'activationDebounceMs',
+    'activationJudgeTimeoutMs',
+    'activationMaxReplies',
+    'activationReplyWindowSeconds',
+    'activationReplyLockSeconds',
+  ] as const) {
+    const value = optionalNumber(args, key);
+    if (value !== undefined) patch[key] = value;
+  }
+  if (activationModelRole !== undefined) {
+    patch.activationModelRole = activationModelRole;
+  }
+  return patch;
 }
 
 function optionalBoolean(
@@ -421,30 +482,79 @@ export class AdminChatOpsToolProvider implements IToolProvider {
       risk: 'read',
       source: 'admin',
       description:
-        '查询已接入的钉钉群列表（conversationId、群名、群内机器人）与每个群生效的旁听/主动回复策略。只读、无需确认；需要群 ID 或核对群名时用本工具。',
+        '查询已接入的钉钉群列表（conversationId、群名、群内机器人）、是否已订阅旁听监听、每个群生效的旁听/激活策略以及当前激活运行态；传入 conversationId 时聚焦单群并附带最近激活判官/影子日志。只读、无需确认；需要群 ID 或核对群名时用本工具。',
       parametersJsonSchema: {
         type: 'object',
-        properties: {},
+        properties: {
+          conversationId: {
+            type: 'string',
+            description:
+              '可选；指定后仅返回该群详情并附带最近 10 条激活判官/影子判定记录',
+          },
+        },
         additionalProperties: false,
       },
-      execute: async (_args, ctx) => {
+      execute: async (args, ctx) => {
         this.assertAuthorized(ctx);
-        const groups = await this.deps.groups.listGroups();
+        const filterId = optionalString(args, 'conversationId');
+        const allGroups = await this.deps.groups.listGroups();
+        const groups = filterId
+          ? allGroups.filter((group) => group.conversationId === filterId)
+          : allGroups;
         const policies = await this.deps.configCenter.listGroupPolicies();
         const policyMap = new Map(
           policies.map((policy) => [policy.conversationId, policy]),
         );
         const defaults =
           this.deps.configCenter.getSystemConfig().defaultBystanderPolicy;
+        const listeningSet = this.deps.listeningGroups
+          ? new Set(this.deps.listeningGroups())
+          : null;
+        const reg =
+          typeof this.deps.activationRegistry === 'function'
+            ? this.deps.activationRegistry()
+            : this.deps.activationRegistry ?? null;
+        const decisionsPort = filterId
+          ? typeof this.deps.activationDecisions === 'function'
+            ? this.deps.activationDecisions()
+            : this.deps.activationDecisions ?? null
+          : null;
+        const activeStates = reg
+          ? await Promise.all(
+              groups.map((group) => reg.getActive(group.conversationId)),
+            )
+          : null;
         return JSON.stringify({
           ok: true,
-          groups: groups.map((group) => ({
-            ...group,
-            effectivePolicy: policyMap.get(group.conversationId) ?? {
-              conversationId: group.conversationId,
-              ...defaults,
-            },
-          })),
+          groups: groups.map((group, index) => {
+            const active = activeStates?.[index] ?? null;
+            return {
+              ...group,
+              policyOverridden: policyMap.has(group.conversationId),
+              ...(listeningSet
+                ? { listening: listeningSet.has(group.conversationId) }
+                : {}),
+              ...(activeStates
+                ? {
+                    activationActive: Boolean(active),
+                    activationExpiresAt: active?.expiresAt ?? null,
+                    activationReplyCount: active?.replyCount ?? 0,
+                  }
+                : {}),
+              ...(decisionsPort
+                ? {
+                    recentActivationDecisions: decisionsPort.list(
+                      group.conversationId,
+                      10,
+                    ),
+                  }
+                : {}),
+              effectivePolicy: policyMap.get(group.conversationId) ?? {
+                conversationId: group.conversationId,
+                ...defaults,
+              },
+            };
+          }),
         });
       },
     };
@@ -524,17 +634,18 @@ export class AdminChatOpsToolProvider implements IToolProvider {
       risk: 'write',
       source: 'admin',
       description:
-        '开关指定群的旁听/非@自主回复，调整冷却时间等策略，或一键紧急静音。只查群列表请改用 admin_list_groups；要在群里主动发消息请改用 admin_send_group_message。',
+        '开关指定群的旁听/非@自主回复、@ 激活对话与影子模式，调整阈值、TTL 和回复预算，手动结束群激活窗口（close_activation），或一键紧急静音。只查群列表请改用 admin_list_groups；要在群里主动发消息请改用 admin_send_group_message。',
       parametersJsonSchema: {
         type: 'object',
         properties: {
           action: {
             type: 'string',
-            enum: ['update', 'emergency_mute'],
+            enum: ['update', 'emergency_mute', 'close_activation'],
           },
           conversationId: {
             type: 'string',
-            description: '钉钉群 conversationId；emergency_mute 省略时静音全部群',
+            description:
+              '钉钉群 conversationId；update 与 close_activation 必填，emergency_mute 省略时静音全部群',
           },
           bystanderEnabled: { type: 'boolean' },
           proactiveReplyEnabled: { type: 'boolean' },
@@ -546,6 +657,20 @@ export class AdminChatOpsToolProvider implements IToolProvider {
             type: 'array',
             items: { type: 'string' },
           },
+          activationEnabled: { type: 'boolean' },
+          activationTtlSeconds: { type: 'number' },
+          activationConfidence: { type: 'number' },
+          activationDebounceMs: { type: 'number' },
+          activationJudgeTimeoutMs: { type: 'number' },
+          activationModelRole: {
+            type: 'string',
+            enum: ['proactive', 'default'],
+          },
+          activationMaxReplies: { type: 'number' },
+          activationReplyWindowSeconds: { type: 'number' },
+          activationReplyLockSeconds: { type: 'number' },
+          activationRefreshOnScheduled: { type: 'boolean' },
+          activationShadowMode: { type: 'boolean' },
         },
         required: ['action'],
       },
@@ -571,11 +696,43 @@ export class AdminChatOpsToolProvider implements IToolProvider {
           });
         }
 
+        if (action === 'close_activation') {
+          const reg =
+            typeof this.deps.activationRegistry === 'function'
+              ? this.deps.activationRegistry()
+              : this.deps.activationRegistry ?? null;
+          if (!reg) {
+            throw new Error('当前实例未配置群激活状态注册表');
+          }
+          const conversationId = requireString(args, 'conversationId');
+          const before = await reg.getActive(conversationId);
+          await reg.close(conversationId);
+          await this.recordAudit(
+            ctx,
+            'UPDATE_GROUP_POLICY',
+            before
+              ? { ...before, action: 'close_activation' }
+              : { conversationId, action: 'close_activation', active: false },
+            {
+              conversationId,
+              action: 'close_activation',
+              closed: Boolean(before),
+            },
+          );
+          return JSON.stringify({
+            ok: true,
+            conversationId,
+            closed: Boolean(before),
+            activationActive: false,
+          });
+        }
+
         if (action === 'update') {
           const conversationId = requireString(args, 'conversationId');
           const topics = Array.isArray(args.triggerTopics)
             ? args.triggerTopics.map((topic) => String(topic))
             : undefined;
+          const activationPatch = optionalActivationPolicyPatch(args);
           const before = await this.deps.configCenter.getGroupPolicy(
             conversationId,
           );
@@ -629,6 +786,7 @@ export class AdminChatOpsToolProvider implements IToolProvider {
                   }
                 : {}),
               ...(topics ? { triggerTopics: topics } : {}),
+              ...activationPatch,
             },
             ctx.senderStaffId,
           );
@@ -642,7 +800,7 @@ export class AdminChatOpsToolProvider implements IToolProvider {
         }
 
         throw new Error(
-          'action 必须是 update / emergency_mute；查群列表请用 admin_list_groups',
+          'action 必须是 update / emergency_mute / close_activation；查群列表请用 admin_list_groups',
         );
       },
     };
@@ -741,6 +899,7 @@ export class AdminChatOpsToolProvider implements IToolProvider {
       slidingWindowSize: policy.slidingWindowSize,
       confidenceThreshold: policy.confidenceThreshold,
       triggerTopics: policy.triggerTopics,
+      ...normalizeActivationPolicy(policy),
     };
   }
 

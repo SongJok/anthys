@@ -203,6 +203,9 @@ function createHarness(
   engine: AgentEngine,
   buffer: GroupTranscriptBuffer,
   triage: BystanderTriageEngine,
+  policyProvider?: (
+    conversationId: string,
+  ) => ReturnType<typeof createDefaultBystanderPolicy>,
 ) {
   const { repository, rows, conversations } = createRepository();
   const { summaryStore, semanticStore } = createMemoryStores();
@@ -229,8 +232,9 @@ function createHarness(
     bystander: {
       buffer,
       triage,
-      policyProvider: (conversationId) =>
-        createDefaultBystanderPolicy(conversationId),
+      policyProvider:
+        policyProvider ??
+        ((conversationId) => createDefaultBystanderPolicy(conversationId)),
     },
   });
   return { harness, rows, conversations };
@@ -443,6 +447,157 @@ describe('群聊旁听与非 @ 自主回复主链路', () => {
     expect(last?.content).toContain('王五：');
     expect(last?.content).toContain('现在几点了？');
     expect(last?.content).not.toContain('主动提供帮助');
+  });
+
+  it('群激活定向回复使用 activationConfidence 独立阈值并标记 activation 元数据', async () => {
+    const buffer = new GroupTranscriptBuffer();
+    const calls: Array<{ messages: unknown[]; context?: unknown }> = [];
+    const { harness, rows } = createHarness(
+      scriptedEngine(calls),
+      buffer,
+      new BystanderTriageEngine({
+        buffer,
+        classifier: new HeuristicBystanderClassifier(),
+        debounceMs: 0,
+        now: () => BASE_TIME,
+      }),
+      (conversationId) =>
+        createDefaultBystanderPolicy(conversationId, {
+          confidenceThreshold: 0.9,
+          activationEnabled: true,
+          activationConfidence: 0.7,
+        }),
+    );
+
+    await harness.handleBystanderMessage(
+      {
+        messageId: 'm-act-low',
+        conversationId: 'cid-group',
+        conversationType: '2',
+        senderStaffId: 'staff-wang',
+        senderNick: '王五',
+        isAtBot: false,
+        text: '低置信',
+        rawPayload: {},
+        timestamp: BASE_TIME,
+      },
+      {
+        decision: {
+          action: 'PROACTIVE_REPLY',
+          triggerReason: 'UNANSWERED_QUESTION',
+          confidence: 0.65,
+          extractedQuery: '低置信',
+          rationale: 'activation',
+          activation: true,
+        },
+        emit: () => undefined,
+      },
+    );
+    expect(calls).toHaveLength(0);
+
+    await harness.handleBystanderMessage(
+      {
+        messageId: 'm-act-ok',
+        conversationId: 'cid-group',
+        conversationType: '2',
+        senderStaffId: 'staff-wang',
+        senderNick: '王五',
+        isAtBot: false,
+        text: '继续按第二个方案看下',
+        rawPayload: {},
+        timestamp: BASE_TIME + 1,
+      },
+      {
+        decision: {
+          action: 'PROACTIVE_REPLY',
+          triggerReason: 'UNANSWERED_QUESTION',
+          confidence: 0.78,
+          extractedQuery: '继续按第二个方案看下',
+          rationale: 'activation',
+          activation: true,
+        },
+        emit: () => undefined,
+      },
+    );
+
+    expect(calls).toHaveLength(1);
+    const messages = calls[0]?.messages as Array<{ role: string; content: string }>;
+    expect(messages.some((m) => m.role === 'system' && m.content.includes('激活窗口内直接与你对话'))).toBe(true);
+    expect(messages.at(-1)?.content).toContain('王五：继续按第二个方案看下');
+    expect(rows[0]?.metadata).toMatchObject({ activation: true, proactive: true });
+    expect(rows[1]?.metadata).toMatchObject({ activation: true, proactive: true });
+  });
+
+  it('handleBystanderMessage 注入群聊旁听上下文时排除当前触发消息自身避免重复', async () => {
+    const buffer = new GroupTranscriptBuffer();
+    buffer.append({
+      conversationId: 'cid-group',
+      messageId: 'm-prev',
+      senderStaffId: 'staff-zhao',
+      senderNick: '赵六',
+      text: '刚才接口报 502 了',
+      isAtBot: false,
+      timestamp: BASE_TIME,
+    });
+    buffer.append({
+      conversationId: 'cid-group',
+      messageId: 'm-cur',
+      senderStaffId: 'staff-wang',
+      senderNick: '王五',
+      text: '现在恢复了吗',
+      isAtBot: false,
+      timestamp: BASE_TIME + 1,
+    });
+    const calls: Array<{ messages: unknown[]; context?: unknown }> = [];
+    const { harness } = createHarness(
+      scriptedEngine(calls),
+      buffer,
+      new BystanderTriageEngine({
+        buffer,
+        classifier: new HeuristicBystanderClassifier(),
+        debounceMs: 0,
+        now: () => BASE_TIME,
+      }),
+      (conversationId) =>
+        createDefaultBystanderPolicy(conversationId, {
+          activationEnabled: true,
+          activationConfidence: 0.7,
+        }),
+    );
+
+    await harness.handleBystanderMessage(
+      {
+        messageId: 'm-cur',
+        conversationId: 'cid-group',
+        conversationType: '2',
+        senderStaffId: 'staff-wang',
+        senderNick: '王五',
+        isAtBot: false,
+        text: '现在恢复了吗',
+        rawPayload: {},
+        timestamp: BASE_TIME + 1,
+      },
+      {
+        decision: {
+          action: 'PROACTIVE_REPLY',
+          triggerReason: 'UNANSWERED_QUESTION',
+          confidence: 0.9,
+          extractedQuery: '现在恢复了吗',
+          rationale: 'activation',
+          activation: true,
+        },
+        emit: () => undefined,
+      },
+    );
+
+    expect(calls).toHaveLength(1);
+    const messages = calls[0]?.messages as Array<{ role: string; content: string }>;
+    const transcriptSystem = messages.find(
+      (m) => m.role === 'system' && m.content.includes('群聊旁听记录'),
+    );
+    expect(transcriptSystem?.content).toContain('刚才接口报 502 了');
+    expect(transcriptSystem?.content).not.toContain('现在恢复了吗');
+    expect(messages.at(-1)?.content).toContain('王五：现在恢复了吗');
   });
 
   it('未 @ 的日常闲聊保持静默，不调用 ReAct 也不写库', async () => {

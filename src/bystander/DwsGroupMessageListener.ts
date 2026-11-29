@@ -1,6 +1,6 @@
 import { spawn as spawnProcess } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import type { InboundMessage } from '../types/core.js';
+import type { InboundMessage, QuotedMessageContext } from '../types/core.js';
 
 export const DWS_GROUP_MESSAGE_EVENT = 'user_im_message_receive_group_all';
 
@@ -48,8 +48,12 @@ export interface DwsGroupMessageListenerOptions {
   binary?: string;
   /** 需要旁听主动回复的群（openConversationId）；不在其中的群只归档、不回复 */
   allowedConversations?: Iterable<string>;
-  /** 已被 StreamGateway 处理过的 @ 消息直接跳过 */
-  shouldIgnore?: (messageId: string) => boolean;
+  /** 已被 StreamGateway 处理过的消息直接跳过，可异步查询共享去重状态 */
+  shouldIgnore?: (
+    messageId: string,
+  ) => Promise<boolean> | boolean;
+  /** 与 Stream 共用业务 messageId 原子领取，先到者独占处理 */
+  claimMessage?: (messageId: string) => Promise<boolean>;
   /**
    * 用户白名单准入：DWS 群事件只有 openDingTalkId，
    * 由调用方解析为员工后判定；未提供时保持旧行为。
@@ -74,6 +78,7 @@ export interface DwsGroupEventFields {
   content: string;
   timestamp: number;
   eventId?: string;
+  quotedMessage?: QuotedMessageContext;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -113,6 +118,56 @@ function pickContent(value: unknown): string | undefined {
   if (typeof value === 'string') return value.trim() ? value : undefined;
   const obj = asRecord(value);
   return obj ? pickString(obj, ['content', 'text', 'title']) : undefined;
+}
+
+function parseDwsQuotedMessage(
+  raw: unknown,
+): QuotedMessageContext | undefined {
+  let record = asRecord(raw);
+  if (!record && typeof raw === 'string' && raw.trim()) {
+    try {
+      record = asRecord(JSON.parse(raw));
+    } catch {
+      return undefined;
+    }
+  }
+  if (!record) return undefined;
+
+  const messageId = pickString(record, ['message_id', 'messageId']);
+  const senderStaffId = pickString(record, [
+    'sender_staff_id',
+    'senderStaffId',
+    'sender_open_dingtalk_id',
+    'senderOpenDingTalkId',
+    'sender_open_id',
+    'sender_id',
+  ]);
+  const senderNick = pickString(record, [
+    'sender_nick',
+    'senderNick',
+    'sender_name',
+    'senderName',
+    'sender_nickname',
+    'sender',
+  ]);
+  const msgtype = pickString(record, ['msgtype', 'msg_type', 'type']);
+  const rawText =
+    pickContent(record.text) ??
+    pickContent(record.content) ??
+    pickString(record, ['summary', 'title']);
+  const text =
+    rawText && !looksLikeJsonPayload(rawText) ? rawText : undefined;
+
+  if (!messageId && !senderStaffId && !senderNick && !text && !msgtype) {
+    return undefined;
+  }
+  return {
+    ...(messageId ? { messageId } : {}),
+    ...(senderStaffId ? { senderStaffId } : {}),
+    ...(senderNick ? { senderNick } : {}),
+    ...(text ? { text } : {}),
+    ...(msgtype ? { msgtype } : {}),
+  };
 }
 
 /** 富文本/卡片正文是 JSON 载荷，交给 LLM 只会污染上下文，直接跳过 */
@@ -189,6 +244,9 @@ export function parseDwsGroupEvent(raw: unknown): DwsGroupEventFields | null {
   const timestamp =
     pickNumber(fields, ['timestamp', 'create_time', 'event_time']) ?? Date.now();
   const eventId = pickString(fields, ['event_id', 'eventId']);
+  const quotedMessage = parseDwsQuotedMessage(
+    fields.quoted_message ?? fields.quotedMessage,
+  );
 
   return {
     messageId,
@@ -198,6 +256,7 @@ export function parseDwsGroupEvent(raw: unknown): DwsGroupEventFields | null {
     content,
     timestamp,
     ...(eventId ? { eventId } : {}),
+    ...(quotedMessage ? { quotedMessage } : {}),
   };
 }
 
@@ -214,6 +273,7 @@ export function toInboundMessage(
     isAtBot: false,
     text: fields.content,
     cardDeliverUserId: '',
+    ...(fields.quotedMessage ? { quotedMessage: fields.quotedMessage } : {}),
     rawPayload: {
       source: 'dws_event',
       ...(fields.eventId ? { eventId: fields.eventId } : {}),
@@ -238,7 +298,9 @@ export class DwsGroupMessageListener {
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly spawn: DwsGroupSpawn;
   private readonly logger?: DwsGroupListenerLogger;
-  private readonly shouldIgnore?: (messageId: string) => boolean;
+  private readonly shouldIgnore?: (
+    messageId: string,
+  ) => Promise<boolean> | boolean;
   private readonly ignoreSenders: Set<string>;
   private readonly reportedDeniedSenders = new Set<string>();
   private allowed: Set<string>;
@@ -510,7 +572,14 @@ export class DwsGroupMessageListener {
   private async deliver(message: InboundMessage): Promise<void> {
     if (this.settleMs > 0) await this.sleep(this.settleMs);
     if (!this.started) return;
-    if (this.shouldIgnore?.(message.messageId)) {
+    if (this.options.claimMessage && !(await this.options.claimMessage(message.messageId))) {
+      this.logger?.info(
+        { messageId: message.messageId },
+        'dws event already claimed by another ingress',
+      );
+      return;
+    }
+    if (await this.shouldIgnore?.(message.messageId)) {
       this.logger?.info(
         { messageId: message.messageId },
         'dws event already handled by stream gateway',

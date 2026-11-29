@@ -73,7 +73,7 @@ export interface CommandRuntime {
   ): Promise<string>;
   /** 向正在运行的会话追加实时引导指令 */
   steerRun?(conversationId: string, instruction: string): Promise<string> | string;
-  reply(message: InboundMessage, text: string): Promise<void>;
+  reply(message: InboundMessage, text: string): Promise<boolean | void>;
 }
 
 export interface ParsedCommand {
@@ -187,7 +187,11 @@ export function parseCommand(text: string): ParsedCommand | null {
 export class CommandRouter {
   constructor(private readonly runtime: CommandRuntime) {}
 
-  public async tryHandle(message: InboundMessage): Promise<boolean> {
+  public async tryHandle(
+    message: InboundMessage,
+    beforeReply?: () => Promise<boolean>,
+    onReply?: () => Promise<void>,
+  ): Promise<boolean> {
     // 自然语言「停止/暂停/关闭」与 /stop 等价：立即中止当前回答并清空排队，
     // 不再把停止指令本身排到进行中的任务后面。parseCommand 优先，保留「取消」等既有别名语义。
     const command =
@@ -196,7 +200,16 @@ export class CommandRouter {
         ? { name: 'stop', args: [], raw: message.text.trim() }
         : null);
     if (!command) return false;
-    const { runtime } = this;
+    const { runtime: baseRuntime } = this;
+    const runtime: CommandRuntime = beforeReply || onReply
+      ? Object.assign(Object.create(baseRuntime) as CommandRuntime, {
+          reply: async (target: InboundMessage, text: string): Promise<void> => {
+            if (beforeReply && !(await beforeReply())) return;
+            const delivered = await baseRuntime.reply(target, text);
+            if (delivered !== false) await onReply?.();
+          },
+        })
+      : baseRuntime;
 
     switch (command.name) {
       case 'help':

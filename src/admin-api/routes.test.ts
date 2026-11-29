@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Hono } from 'hono';
+import { readNumber } from './routes/configRoutes.js';
 import type { DynamicConfigCenter } from '../config/DynamicConfigCenter.js';
 import { DynamicConfigCenter as Center } from '../config/DynamicConfigCenter.js';
 import type { IConfigProvider } from '../config/IConfigProvider.js';
@@ -32,8 +33,13 @@ import type { EnterpriseMcpServerConfig } from '../types/mcp-and-sandbox.js';
 import {
   TraceCollector,
   formatTraceSenderNick,
+  policySnapshot,
 } from './runtime.js';
 import type { GroupBystanderPolicy } from '../types/bystander-and-memory.js';
+import {
+  createDefaultBystanderPolicy,
+  normalizeActivationPolicy,
+} from '../types/bystander-and-memory.js';
 import {
   GlossaryConflictError,
   GlossaryNotFoundError,
@@ -50,6 +56,9 @@ import {
 import { createAdminApp } from './server.js';
 import { MCP_SECRET_MASK } from './routes/mcpRoutes.js';
 import { MetricsRegistry, recordStreamEventMetrics } from './metrics.js';
+import { GroupActivationRegistry } from '../bystander/GroupActivationRegistry.js';
+import { ActivationDecisionLog } from '../bystander/ActivationDecisionLog.js';
+import { MemorySharedStateStore } from '../cluster/SharedStateStore.js';
 
 const TOKEN = 'test-token';
 const NOW = new Date('2026-10-30T10:00:00Z').getTime();
@@ -307,6 +316,7 @@ function fakeDefaults(): IConfigProvider {
       confidenceThreshold: 0.82,
       triggerTopics: ['线上故障'],
       debounceMs: 8_000,
+      ...normalizeActivationPolicy({}),
     }),
     getWebSearchConfig: () => ({
       enabled: true,
@@ -921,11 +931,49 @@ describe('群策略、轨迹与审计大盘', () => {
       {
         method: 'PUT',
         headers: headers(),
-        body: JSON.stringify({ cooldownSeconds: 600 }),
+        body: JSON.stringify({
+          cooldownSeconds: 600,
+          activationEnabled: true,
+          activationTtlSeconds: 420,
+          activationConfidence: 0.76,
+          activationDebounceMs: 2000,
+          activationJudgeTimeoutMs: 5000,
+          activationModelRole: 'default',
+          activationMaxReplies: 3,
+          activationReplyWindowSeconds: 900,
+          activationReplyLockSeconds: 240,
+          activationRefreshOnScheduled: true,
+          activationShadowMode: true,
+        }),
       },
     );
     expect(put.status).toBe(200);
-    expect((await body(put)).policy.cooldownSeconds).toBe(600);
+    const updatedPolicy = await body(put);
+    expect(updatedPolicy.policy.cooldownSeconds).toBe(600);
+    expect(updatedPolicy.policy).toMatchObject({
+      activationEnabled: true,
+      activationTtlSeconds: 420,
+      activationConfidence: 0.76,
+      activationDebounceMs: 2000,
+      activationJudgeTimeoutMs: 5000,
+      activationModelRole: 'default',
+      activationMaxReplies: 3,
+      activationReplyWindowSeconds: 900,
+      activationReplyLockSeconds: 240,
+      activationRefreshOnScheduled: true,
+      activationShadowMode: true,
+    });
+
+    const invalidRole = await ctx.app.request(
+      '/api/v1/admin/groups/cid-dev/policy',
+      {
+        method: 'PUT',
+        headers: headers(),
+        body: JSON.stringify({ activationModelRole: 'cheap' }),
+      },
+    );
+    expect(invalidRole.status).toBe(400);
+    expect((await body(invalidRole)).error).toContain('activationModelRole');
 
     const mute = await ctx.app.request('/api/v1/admin/groups/emergency-mute', {
       method: 'POST',
@@ -937,6 +985,9 @@ describe('群策略、轨迹与审计大盘', () => {
     expect(
       (await ctx.center.getGroupPolicy('cid-dev')).proactiveReplyEnabled,
     ).toBe(false);
+    expect((await ctx.center.getGroupPolicy('cid-dev')).activationEnabled).toBe(
+      false,
+    );
   });
 
   it('分页查询 ReAct 轨迹并返回大盘聚合数据', async () => {
@@ -1286,6 +1337,24 @@ describe('术语知识库管理接口', () => {
       }),
     });
     expect(invalid.status).toBe(400);
+  });
+
+  it('紧急静音审计快照保留完整群激活配置', () => {
+    const snapshot = policySnapshot(
+      createDefaultBystanderPolicy('cid-dev', {
+        activationEnabled: true,
+        activationTtlSeconds: 420,
+        activationShadowMode: true,
+      }),
+    );
+    expect(snapshot).toMatchObject({
+      qaModeEnabled: false,
+      activationEnabled: true,
+      activationTtlSeconds: 420,
+      activationConfidence: 0.7,
+      activationModelRole: 'proactive',
+      activationShadowMode: true,
+    });
   });
 
   it('ReAct 轨迹员工字段在定时任务或非员工类型时附带员工名称括号', () => {
@@ -1779,5 +1848,209 @@ describe('可观测性增强：规划器/子代理轨迹与缓存命中指标', 
     ).toBe(1);
     expect(metrics.get('agent_cached_tokens_total')).toBe(64);
     expect(metrics.get('agent_tokens_total')).toBe(500);
+  });
+});
+
+describe('数字入参校验', () => {
+  it('拒绝空串、布尔、数组等可被 Number 强转为 0 的非法值', () => {
+    expect(readNumber({ activationConfidence: 0.7 }, 'activationConfidence')).toBe(0.7);
+    expect(readNumber({ activationTtlSeconds: '300' }, 'activationTtlSeconds')).toBe(300);
+    expect(readNumber({}, 'activationConfidence')).toBeUndefined();
+    for (const value of ['', true, false, [], [0.9], {}]) {
+      expect(() => readNumber({ activationConfidence: value }, 'activationConfidence')).toThrow(
+        '必须是数字',
+      );
+    }
+  });
+});
+
+describe('群激活运行态与全局默认策略接口', () => {
+  it('未配置 activationRegistry 时 GET /groups 省略 runtime，运行态端点返回 501', async () => {
+    const groupsRes = await ctx.app.request('/api/v1/admin/groups', {
+      headers: headers(),
+    });
+    const groupsBody = await body(groupsRes);
+    expect(groupsBody.groups[0].activationRuntime).toBeUndefined();
+
+    const getRes = await ctx.app.request(
+      '/api/v1/admin/groups/cid-dev/activation',
+      { headers: headers() },
+    );
+    expect(getRes.status).toBe(501);
+
+    const closeRes = await ctx.app.request(
+      '/api/v1/admin/groups/cid-dev/activation/close',
+      { method: 'POST', headers: headers() },
+    );
+    expect(closeRes.status).toBe(501);
+  });
+
+  it('配置 activationRegistry 后返回群激活运行态、支持手动关闭及 PUT /groups/default-policy', async () => {
+    let nowMs = NOW;
+    const auditStore = new MemoryAuditStore();
+    const center = new Center({
+      defaults: fakeDefaults(),
+      store: new MemoryConfigStore(),
+      groupPolicies: new MemoryGroupPolicyStore(),
+      auditStore,
+      initialMcpServers: [LOG_SERVER],
+      initialAdminStaffIds: ['admin-001'],
+      initialDwsCliEnabled: true,
+      initialWebSearchEnabled: true,
+      now: () => nowMs,
+    });
+    await center.init();
+
+    const registry = new GroupActivationRegistry({
+      sharedState: new MemorySharedStateStore(() => nowMs),
+      now: () => nowMs,
+    });
+    const decisionLog = new ActivationDecisionLog();
+    decisionLog.record({
+      at: nowMs - 2_000,
+      conversationId: 'cid-dev',
+      messageId: 'm-1',
+      senderNick: '张三',
+      messageSnippet: '昨天那条报错还在吗',
+      outcome: 'shadow_mode',
+      handled: false,
+      shadow: true,
+      verdict: {
+        directed: true,
+        needsReply: true,
+        confidence: 0.89,
+        intent: 'follow_up',
+        reason: '延续上轮话题',
+      },
+    });
+    decisionLog.record({
+      at: nowMs - 1_000,
+      conversationId: 'cid-dev',
+      messageId: 'm-2',
+      senderNick: '李四',
+      messageSnippet: '中午吃啥',
+      outcome: 'not_directed',
+      handled: false,
+      shadow: false,
+      verdict: {
+        directed: false,
+        needsReply: false,
+        confidence: 0.96,
+        intent: 'side_chat',
+        reason: '成员间闲聊',
+      },
+    });
+    await registry.touch(
+      'cid-dev',
+      { source: 'at', senderNick: '张三', senderStaffId: 'u-1' },
+      300,
+    );
+    await registry.recordReply(
+      'cid-dev',
+      { ttlSeconds: 300 },
+      {
+        replySnippet: '已查网关日志',
+        targetNick: '张三',
+        targetStaffId: 'u-1',
+      },
+    );
+
+    const app = createAdminApp({
+      configCenter: center,
+      traces: new FakeTraces(),
+      groups: new FakeGroups(),
+      listeningGroups: () => ['cid-dev'],
+      activationRegistry: registry,
+      activationDecisions: decisionLog,
+      mcp: {
+        status: () => [],
+        applyServers: async () => undefined,
+      },
+      authToken: TOKEN,
+      now: () => nowMs,
+    });
+
+    const groupsRes = await app.request('/api/v1/admin/groups', {
+      headers: headers(),
+    });
+    expect(groupsRes.status).toBe(200);
+    const groupsBody = await body(groupsRes);
+    expect(groupsBody.groups[0].activationRuntime).toMatchObject({
+      active: true,
+      remainingSeconds: 300,
+      replyCount: 1,
+      lastAtSenderNick: '张三',
+      lastTargetNick: '张三',
+      lastTrigger: 'reply',
+    });
+    expect(groupsBody.groups[1].activationRuntime).toMatchObject({
+      active: false,
+      remainingSeconds: 0,
+      replyCount: 0,
+      lastTrigger: null,
+    });
+
+    nowMs += 30_000;
+    const singleRes = await app.request(
+      '/api/v1/admin/groups/cid-dev/activation?limit=1',
+      { headers: headers() },
+    );
+    expect(singleRes.status).toBe(200);
+    const singleBody = await body(singleRes);
+    expect(singleBody.conversationId).toBe('cid-dev');
+    expect(singleBody.runtime.remainingSeconds).toBe(270);
+    expect(singleBody.recentDecisions).toHaveLength(1);
+    expect(singleBody.recentDecisions[0]).toMatchObject({
+      messageId: 'm-2',
+      outcome: 'not_directed',
+    });
+
+    const closeRes = await app.request(
+      '/api/v1/admin/groups/cid-dev/activation/close',
+      { method: 'POST', headers: headers() },
+    );
+    expect(closeRes.status).toBe(200);
+    const closeBody = await body(closeRes);
+    expect(closeBody.closed).toBe(true);
+    expect(closeBody.runtime.active).toBe(false);
+
+    const closeAgain = await app.request(
+      '/api/v1/admin/groups/cid-dev/activation/close',
+      { method: 'POST', headers: headers() },
+    );
+    expect(closeAgain.status).toBe(200);
+    expect((await body(closeAgain)).closed).toBe(false);
+
+    const badDefault = await app.request('/api/v1/admin/groups/default-policy', {
+      method: 'PUT',
+      headers: headers(),
+      body: JSON.stringify({ activationModelRole: 'cheap' }),
+    });
+    expect(badDefault.status).toBe(400);
+
+    const updateDefault = await app.request('/api/v1/admin/groups/default-policy', {
+      method: 'PUT',
+      headers: headers(),
+      body: JSON.stringify({
+        cooldownSeconds: 240,
+        activationEnabled: true,
+        activationTtlSeconds: 600,
+        activationModelRole: 'default',
+        activationShadowMode: true,
+      }),
+    });
+    expect(updateDefault.status).toBe(200);
+    const defaultBody = await body(updateDefault);
+    expect(defaultBody.defaults).toMatchObject({
+      cooldownSeconds: 240,
+      activationEnabled: true,
+      activationTtlSeconds: 600,
+      activationModelRole: 'default',
+      activationShadowMode: true,
+    });
+    const audits = await center.listAuditLogs(10);
+    expect(
+      audits.filter((item) => item.actionType === 'UPDATE_GROUP_POLICY').length,
+    ).toBeGreaterThanOrEqual(2);
   });
 });

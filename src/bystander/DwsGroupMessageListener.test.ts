@@ -8,6 +8,10 @@ import {
   type DwsGroupChildProcess,
 } from './DwsGroupMessageListener.js';
 import type { InboundMessage } from '../types/core.js';
+import { MemorySharedStateStore } from '../cluster/SharedStateStore.js';
+import { StreamGateway } from '../dingtalk/StreamGateway.js';
+import { ActivationGuard } from './ActivationGuard.js';
+import { GroupActivationRegistry } from './GroupActivationRegistry.js';
 
 class FakeChild extends EventEmitter {
   public readonly stdout = new PassThrough();
@@ -99,17 +103,62 @@ describe('parseDwsGroupEvent', () => {
         ?.content,
     ).toBe('集群内存告警');
   });
+
+  it('parses quoted_message from object or JSON string and filters raw JSON payloads', () => {
+    const fromObject = parseDwsGroupEvent({
+      ...FLAT_MESSAGE,
+      quoted_message: {
+        message_id: 'q-1',
+        sender_name: '小钉',
+        sender_open_dingtalk_id: 'bot-open-1',
+        content: { text: '先检查网关 502 日志' },
+        msgtype: 'text',
+      },
+    });
+    expect(fromObject?.quotedMessage).toEqual({
+      messageId: 'q-1',
+      senderStaffId: 'bot-open-1',
+      senderNick: '小钉',
+      text: '先检查网关 502 日志',
+      msgtype: 'text',
+    });
+
+    const fromJson = parseDwsGroupEvent({
+      ...FLAT_MESSAGE,
+      quotedMessage: JSON.stringify({
+        messageId: 'q-2',
+        senderNick: '小钉',
+        text: '{"cardData":{"title":"raw"}}',
+      }),
+    });
+    expect(fromJson?.quotedMessage).toEqual({
+      messageId: 'q-2',
+      senderNick: '小钉',
+    });
+  });
 });
 
 describe('toInboundMessage', () => {
   it('marks DWS messages as non-@ and not card-deliverable', () => {
-    const fields = parseDwsGroupEvent(FLAT_MESSAGE)!;
+    const fields = parseDwsGroupEvent({
+      ...FLAT_MESSAGE,
+      quoted_message: {
+        message_id: 'q-1',
+        sender_name: '小钉',
+        text: '上一条回复',
+      },
+    })!;
     const message = toInboundMessage(fields);
     expect(message.conversationType).toBe('2');
     expect(message.isAtBot).toBe(false);
     expect(message.senderStaffId).toBe(fields.senderOpenId);
     expect(message.senderNick).toBe('王五');
     expect(message.cardDeliverUserId).toBe('');
+    expect(message.quotedMessage).toEqual({
+      messageId: 'q-1',
+      senderNick: '小钉',
+      text: '上一条回复',
+    });
     expect(message.rawPayload.source).toBe('dws_event');
     expect(message.rawPayload.eventId).toBe('event-1');
   });
@@ -122,7 +171,10 @@ describe('DwsGroupMessageListener', () => {
 
   function setup(options: {
     allowed?: string[];
-    shouldIgnore?: (messageId: string) => boolean;
+    shouldIgnore?: (
+      messageId: string,
+    ) => Promise<boolean> | boolean;
+    claimMessage?: (messageId: string) => Promise<boolean>;
     ignoreSenders?: string[];
     isSenderAllowed?: (message: InboundMessage) => Promise<boolean> | boolean;
     onTranscript?: (message: InboundMessage) => void;
@@ -134,6 +186,7 @@ describe('DwsGroupMessageListener', () => {
       binary: 'dws',
       allowedConversations: options.allowed ?? ['cid-1'],
       shouldIgnore: options.shouldIgnore,
+      claimMessage: options.claimMessage,
       ignoreSenders: options.ignoreSenders,
       isSenderAllowed: options.isSenderAllowed,
       onTranscript: options.onTranscript,
@@ -269,13 +322,47 @@ describe('DwsGroupMessageListener', () => {
     expect(received[0]?.messageId).toBe('msg-1');
   });
 
-  it('skips messages already handled by the stream gateway', async () => {    const shouldIgnore = vi.fn((messageId: string) => messageId === 'msg-1');
+  it('skips messages already handled by the stream gateway', async () => {
+    const shouldIgnore = vi.fn((messageId: string) => messageId === 'msg-1');
     const { listener, children, received } = setup({ shouldIgnore });
     listener.start();
     children[0]!.stdout.write(line(FLAT_MESSAGE));
 
     await vi.waitFor(() => expect(shouldIgnore).toHaveBeenCalledWith('msg-1'));
     expect(received).toHaveLength(0);
+  });
+
+  it('业务 messageId 已被 Stream 领取时不进入旁听链路', async () => {
+    const claimMessage = vi.fn(async () => false);
+    const shouldIgnore = vi.fn(async () => false);
+    const { listener, children, received } = setup({ claimMessage, shouldIgnore });
+    listener.start();
+    children[0]!.stdout.write(line(FLAT_MESSAGE));
+
+    await vi.waitFor(() => expect(claimMessage).toHaveBeenCalledWith('msg-1'));
+    expect(shouldIgnore).not.toHaveBeenCalled();
+    expect(received).toHaveLength(0);
+  });
+
+  it('等待共享去重查询后再决定是否进入旁听链路', async () => {
+    const shouldIgnore = vi.fn(async (messageId: string) =>
+      messageId === 'msg-stream-first',
+    );
+    const { listener, children, received } = setup({ shouldIgnore });
+    listener.start();
+    const child = children[0]!;
+
+    child.stdout.write(
+      line({ ...FLAT_MESSAGE, message_id: 'msg-stream-first' }),
+    );
+    await vi.waitFor(() => expect(shouldIgnore).toHaveBeenCalledTimes(1));
+    expect(received).toHaveLength(0);
+
+    child.stdout.write(
+      line({ ...FLAT_MESSAGE, message_id: 'msg-dws-first' }),
+    );
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+    expect(received[0]?.messageId).toBe('msg-dws-first');
   });
 
   it('deduplicates repeated deliveries of the same message', async () => {
@@ -461,5 +548,133 @@ describe('DwsGroupMessageListener', () => {
         'dws group message dropped, no usable message fields',
       ),
     );
+  });
+
+  it('DWS 先领取真实 @ 消息时让渡主链，Stream 仍处理且 DWS 不重复进入旁听', async () => {
+    const sharedState = new MemorySharedStateStore(() => Date.now());
+    const registry = new GroupActivationRegistry({ sharedState });
+    const guard = new ActivationGuard({ registry, sharedState });
+    let markDwsClaimed!: () => void;
+    let releaseDws!: () => void;
+    const dwsClaimed = new Promise<void>((resolve) => {
+      markDwsClaimed = resolve;
+    });
+    const dwsPaused = new Promise<void>((resolve) => {
+      releaseDws = resolve;
+    });
+    const { listener, children, received } = setup({
+      claimMessage: async (messageId) => {
+        const claimed = await guard.claimMessageId(messageId);
+        if (claimed) {
+          markDwsClaimed();
+          await dwsPaused;
+        }
+        return claimed;
+      },
+      shouldIgnore: async (messageId) => guard.isStreamHandled(messageId),
+    });
+    const streamHandler = vi.fn(async (_message: InboundMessage) => undefined);
+    const gateway = new StreamGateway({
+      client: {
+        registerCallbackListener: vi.fn(),
+        socketCallBackResponse: vi.fn(),
+        connect: vi.fn(async () => undefined),
+        disconnect: vi.fn(),
+      },
+      handler: streamHandler,
+      dedupeStore: sharedState,
+      claimMessage: (messageId) => guard.claimMessageId(messageId),
+    });
+
+    listener.start();
+    children[0]!.stdout.write(line(FLAT_MESSAGE));
+    await dwsClaimed;
+    await gateway.dispatch(
+      JSON.stringify({
+        msgId: 'msg-1',
+        conversationId: 'cid-1',
+        conversationType: '2',
+        isInAtList: true,
+        senderStaffId: FLAT_MESSAGE.sender_open_dingtalk_id,
+        senderNick: FLAT_MESSAGE.sender,
+        msgtype: 'text',
+        createAt: FLAT_MESSAGE.timestamp,
+        text: { content: FLAT_MESSAGE.content },
+      }),
+      'stream-header-1',
+    );
+    releaseDws();
+
+    await vi.waitFor(() => expect(streamHandler).toHaveBeenCalledTimes(1));
+    expect(streamHandler.mock.calls[0]?.[0]).toMatchObject({
+      messageId: 'msg-1',
+      isAtBot: true,
+    });
+    expect(received).toHaveLength(0);
+    listener.stop();
+  });
+
+  it('DWS 先领取非 @ 消息时，后到的 Stream 旁听副本不写标记也不双处理', async () => {
+    const sharedState = new MemorySharedStateStore(() => Date.now());
+    const registry = new GroupActivationRegistry({ sharedState });
+    const guard = new ActivationGuard({ registry, sharedState });
+    let markDwsClaimed!: () => void;
+    let releaseDws!: () => void;
+    const dwsClaimed = new Promise<void>((resolve) => {
+      markDwsClaimed = resolve;
+    });
+    const dwsPaused = new Promise<void>((resolve) => {
+      releaseDws = resolve;
+    });
+    const { listener, children, received } = setup({
+      claimMessage: async (messageId) => {
+        const claimed = await guard.claimMessageId(messageId);
+        if (claimed) {
+          markDwsClaimed();
+          await dwsPaused;
+        }
+        return claimed;
+      },
+      shouldIgnore: async (messageId) => guard.isStreamHandled(messageId),
+    });
+    const streamHandler = vi.fn(async (_message: InboundMessage) => undefined);
+    const bystanderHandler = vi.fn(async () => undefined);
+    const gateway = new StreamGateway({
+      client: {
+        registerCallbackListener: vi.fn(),
+        socketCallBackResponse: vi.fn(),
+        connect: vi.fn(async () => undefined),
+        disconnect: vi.fn(),
+      },
+      handler: streamHandler,
+      bystanderHandler,
+      dedupeStore: sharedState,
+      claimMessage: (messageId) => guard.claimMessageId(messageId),
+    });
+
+    listener.start();
+    children[0]!.stdout.write(line(FLAT_MESSAGE));
+    await dwsClaimed;
+    await gateway.dispatch(
+      JSON.stringify({
+        msgId: 'msg-1',
+        conversationId: 'cid-1',
+        conversationType: '2',
+        isInAtList: false,
+        senderStaffId: FLAT_MESSAGE.sender_open_dingtalk_id,
+        senderNick: FLAT_MESSAGE.sender,
+        msgtype: 'text',
+        createAt: FLAT_MESSAGE.timestamp,
+        text: { content: FLAT_MESSAGE.content },
+      }),
+      'stream-header-1',
+    );
+    releaseDws();
+
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+    expect(received[0]?.messageId).toBe('msg-1');
+    expect(streamHandler).not.toHaveBeenCalled();
+    expect(bystanderHandler).not.toHaveBeenCalled();
+    listener.stop();
   });
 });

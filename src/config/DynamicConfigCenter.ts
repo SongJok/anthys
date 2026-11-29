@@ -33,6 +33,8 @@ import {
 import {
   DEFAULT_COOLDOWN_SECONDS,
   DEFAULT_SLIDING_WINDOW_SIZE,
+  activationPolicyPatch,
+  normalizeActivationPolicy,
 } from '../types/bystander-and-memory.js';
 import type {
   AdminAuditStore,
@@ -355,6 +357,7 @@ export class DynamicConfigCenter
       confidenceThreshold:
         this.state.defaultBystanderPolicy.confidenceThreshold,
       triggerTopics: [...this.state.defaultBystanderPolicy.triggerTopics],
+      ...normalizeActivationPolicy(this.state.defaultBystanderPolicy),
     };
   }
 
@@ -629,6 +632,7 @@ export class DynamicConfigCenter
       ...(input.qaModeExpiresAt !== undefined
         ? { qaModeExpiresAt: Math.max(0, Math.floor(input.qaModeExpiresAt)) }
         : {}),
+      ...activationPolicyPatch(input),
     };
     await this.persist('defaultBystanderPolicy', next);
     this.state = { ...this.state, defaultBystanderPolicy: next };
@@ -755,6 +759,7 @@ export class DynamicConfigCenter
       ...(input.qaModeExpiresAt !== undefined
         ? { qaModeExpiresAt: Math.max(0, Math.floor(input.qaModeExpiresAt)) }
         : {}),
+      ...activationPolicyPatch(input),
     };
     if (!this.groupPolicies) {
       throw new Error('未配置群策略存储，无法持久化群级策略');
@@ -778,13 +783,25 @@ export class DynamicConfigCenter
     if (conversationId) {
       await this.updateGroupPolicy(
         conversationId,
-        { bystanderEnabled: false, proactiveReplyEnabled: false },
+        {
+          bystanderEnabled: false,
+          proactiveReplyEnabled: false,
+          activationEnabled: false,
+          qaModeEnabled: false,
+          qaModeExpiresAt: 0,
+        },
         actorStaffId,
       );
       return [conversationId];
     }
     await this.updateDefaultBystanderPolicy(
-      { bystanderEnabled: false, proactiveReplyEnabled: false },
+      {
+        bystanderEnabled: false,
+        proactiveReplyEnabled: false,
+        activationEnabled: false,
+        qaModeEnabled: false,
+        qaModeExpiresAt: 0,
+      },
       actorStaffId,
     );
     if (!this.groupPolicies) return [];
@@ -793,7 +810,13 @@ export class DynamicConfigCenter
     for (const policy of policies) {
       await this.updateGroupPolicy(
         policy.conversationId,
-        { bystanderEnabled: false, proactiveReplyEnabled: false },
+        {
+          bystanderEnabled: false,
+          proactiveReplyEnabled: false,
+          activationEnabled: false,
+          qaModeEnabled: false,
+          qaModeExpiresAt: 0,
+        },
         actorStaffId,
       );
       muted.push(policy.conversationId);
@@ -849,6 +872,7 @@ export class DynamicConfigCenter
         triggerTopics: [...bystander.triggerTopics],
         qaModeEnabled: false,
         qaModeExpiresAt: 0,
+        ...normalizeActivationPolicy(bystander),
       },
       mcpAccessPolicies: [],
       extensions:
@@ -910,6 +934,10 @@ export class DynamicConfigCenter
       defaultBystanderPolicy: {
         ...base.defaultBystanderPolicy,
         ...(sections.defaultBystanderPolicy ?? {}),
+        ...normalizeActivationPolicy({
+          ...base.defaultBystanderPolicy,
+          ...(sections.defaultBystanderPolicy ?? {}),
+        }),
       },
       mcpAccessPolicies:
         sections.mcpAccessPolicies !== undefined

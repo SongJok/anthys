@@ -1,6 +1,9 @@
 import type { BystanderConfig } from '../config/IConfigProvider.js';
 import type { BystanderPolicyStore } from '../db/memorySchema.js';
-import type { GroupBystanderPolicy } from '../types/bystander-and-memory.js';
+import {
+  normalizeActivationPolicy,
+  type GroupBystanderPolicy,
+} from '../types/bystander-and-memory.js';
 
 export interface BystanderPolicyProviderLogger {
   warn(obj: Record<string, unknown>, msg: string): void;
@@ -57,6 +60,7 @@ export class BystanderPolicyProvider {
       triggerTopics: [...defaults.triggerTopics],
       qaModeEnabled: false,
       qaModeExpiresAt: 0,
+      ...normalizeActivationPolicy(defaults),
     };
   }
 }

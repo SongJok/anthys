@@ -2,16 +2,17 @@
 
 一个面向企业内部的知识与运维助手：以钉钉机器人的形态出现在单聊和群聊里，使用企业的 MCP 服务、钉钉 DWS 能力与隔离沙盒回答跨系统问题；在群里不打扰地旁听，只在真正需要时主动介入；回答过程与管控操作都留痕、可审计，运行期的模型、人设、预算、MCP、群策略与钉钉凭据都能在线热更新而无需重启。
 
-- **开箱即用的钉钉接入**：基于 Stream 模式，不需要公网域名、Webhook 或内网穿透。
-- **过程可见的回答**：AI 卡片实时展示状态角标与流式正文，工具调用与推理过程仍完整落库可审计。
-- **克制的主动回复**：群内全量旁听，经三级漏斗判断后才对高优故障、技术求助作出回应。
-- **越用越懂团队**：工作记忆 + 情景摘要 + 语义画像三层记忆，跨会话保留上下文；语义记忆再按全局 / 群 / 群内成员 / 个人四种作用域隔离，企业术语库把内部黑话沉淀成可检索、可校验的固定模板。
-- **可扩展的知识层**：技能按目录渐进披露，声明式插件只声明技能与 MCP、不执行代码，项目手册把仓库事实沉淀成可发布的 12 章说明，并可接 GitHub 只读工具做跨仓对比。
-- **办公场景技能包**：内置 21 个技能，按办公协作、研发工程、数据洞察、元能力、通用兜底 5 个模块分组，覆盖日常聊天、链接阅读、数据分析、日周月报、项目文档、钉钉办公、调研简报与内部同事视角等常见工作流；另从能力市场导入 13 个技能（代码审计、代码分析、缺陷排查、提示词优化、代码质量分析、生产就绪审计、系统化调试、自动化测试、需求生成测试用例、浏览器测试、前端开发、数据分析、SQL 优化、高德地图）覆盖研发与测试全链路。
-- **会自己到点干活**：个人提醒与定时 AI 任务（每天 / 工作日 / 每周 / 每月）、工作简报、群目标播报与群定时任务，投递严格按个人与群隔离。
-- **不用记命令**：授权与写操作确认支持「同意授权」「允许写操作」「确认」「取消」等中文口令，与斜杠命令等价。
-- **双通道动态管控**：管理员既可以在钉钉单聊里用自然语言下达指令，也可以在 Web 控制台逐项配置，保存即生效。
-- **企业级边界**：管理员白名单、员工使用白名单、DWS 命令白名单与写操作分级确认、沙箱隔离、凭据掩码与全量操作审计。
+- **开箱即用的钉钉接入**：基于 Stream 模式，不需要公网域名、Webhook 或内网穿透；支持只 `@` 无正文（`mentionOnly`）回溯引用/最近群消息与引用追问上下文串联。
+- **过程可见的回答**：AI 卡片实时展示状态角标与流式正文（超长回答默认自动转为 `.md` 文档附件或分片文本兜底），支持 `/steer` 实时引导与并发排队背压，工具调用与推理过程完整落库可审计。
+- **克制的主动回复与连续对话**：群内全量旁听与三级漏斗判定高优介入；按群开启 `@` 激活连续对话与影子模式（含多机器人点名识别、判定日志排查、`/stop`/`/reset` 自然退场），以及高优先级群答疑模式。
+- **越用越懂团队**：工作记忆 + 情景摘要 + 语义画像三层记忆，按 `global` / `group` / `group_member` / `user` 四种作用域隔离；企业术语库支持高频词自动晋升候选池与待审审批闭环。
+- **可扩展的知识层**：技能按目录渐进披露，声明式插件只声明技能与 MCP、不执行代码，项目手册把仓库事实沉淀成可发布的 12 章说明，并可接 GitHub 只读工具与测试用例工作区。
+- **办公与工程技能包**：内置 22 个技能（办公协作、研发工程、数据洞察、元能力、通用兜底 5 组），覆盖日常聊天、黑话整理、链接阅读、数据分析、日周月报、项目文档、钉钉办公、调研简报与内部同事视角；另从能力市场导入 13 个技能覆盖研发、测试、数据分析与高德 LBS，支持多域工具套件按需门控。
+- **全模态入站与产物回传**：支持图片（视觉转录）、PDF / Office 文档（Word / Excel / PPT / CSV / Markdown）、语音 ASR（优先复用钉钉转写）与短视频关键帧解析；支持生成并回传 `md` / `txt` / `json` / `html` / `csv` / `xlsx` / `docx` 产物，以及测试用例多格式导出。
+- **会自己到点干活**：个人提醒与定时 AI 任务（每天 / 工作日 / 每周 / 每月）、确定性工作简报、群目标播报、群定时任务及后台持久化任务/Worker/任务线程，投递严格按个人与群隔离。
+- **不用记命令**：授权与写操作确认支持「同意授权」「允许写操作」「确认」「取消」「停止」等中文口令，与斜杠命令等价。
+- **双通道动态管控**：管理员既可以在钉钉单聊里用自然语言（ChatOps）管控与排障，也可以在 18 个页面的 Web 控制台（支持 Admin / Viewer 双角色 RBAC 与 HttpOnly Cookie 会话）逐项配置、保存即生效。
+- **企业级边界**：管理员白名单、员工使用白名单、DWS 按人隔离鉴权与写操作分级确认、工具允许/禁止清单、沙盒隔离、凭据掩码与全量操作审计。
 
 ---
 
@@ -50,27 +51,26 @@
 
 ```mermaid
 flowchart LR
-  A[员工 / 群成员] -->|单聊、@ 机器人、群消息| B(钉钉 Stream)
-  B --> C{消息路由}
-  C -->|单聊或 @| D[ReAct 智能体]
-  C -->|群内未 @| E[旁听判定]
-  E -->|命中主题且通过冷却与置信度| D
-  D --> F[工具层<br/>企业 MCP · DWS · 项目 · GitHub · 公网搜索 · 沙盒 · 内置工具]
-  D --> G[三层记忆]
-  D --> H[AI 卡片流式输出]
-  I[Web 控制台 / 管理员单聊] --> J[动态配置中心]
+  A[员工 / 群成员] -->|单聊、@ 机器人、群消息| B(钉钉 Stream + DWS 群事件)
+  B --> C{入站与路由}
+  C -->|单聊 / @ / 只@回溯 / 命令| D[ReAct 智能体 & 并发背压]
+  C -->|群内未 @| E{答疑 / @激活 / 三级旁听}
+  E -->|激活判官 / 旁听判定 / 静默调查| D
+  D --> F[按需工具套件<br/>MCP · DWS · 项目 · GitHub · 搜索 · 沙盒 · 测试用例 · 产物]
+  D --> G[三层记忆 & 术语库]
+  D --> H[AI 卡片流式 / 超长转文档]
+  I[Web 控制台 / Admin ChatOps] --> J[动态配置中心]
   J -.热更新.-> B
   J -.热更新.-> D
   J -.热更新.-> F
 ```
 
-1. 钉钉 Stream 推送消息，服务立即确认接收，再异步处理，避免重复投递。
-2. 单聊与 @ 消息直接进入智能体；群内未 @ 的消息先进入旁听缓冲，由零 Token 的规则层过滤掉大部分噪音。
-3. 少量候选消息经过防抢答等待、模型判定（低温度、无工具、无思维链）与置信度门槛，只有被判定为「需要回应」时才唤醒智能体。
-4. 智能体按当前人设、三层记忆与工具说明组装上下文，动态决定调用哪些工具、调用几次。
-5. 状态角标与正文实时写入同一张 AI 卡片，思维链与工具轨迹同步落库，员工可以边等边看。
-6. 回答与过程落库，后台异步压缩早期对话、抽取长期术语与职责画像。
-7. 配置变更通过统一配置中心广播，Stream 连接（凭据变更时按需重建）、工具连接池与推理参数在运行中热应用。
+1. 钉钉 Stream 接收单聊与 `@` 消息，DWS 个人事件长连接按群策略订阅并补齐群内非 `@` 消息；双方共用跨来源消息领取与投递租约，避免同条消息双响应。
+2. 单聊与 `@` 消息先经白名单与命令拦截，支持只 `@` 无正文（`mentionOnly`）回溯引用或最近群消息；长任务或并发超槽位可按策略转入持久化后台队列与专职 Worker。
+3. 群内非 `@` 消息按优先级流转：**答疑模式优先** → **群激活滑动窗口判官**（结合最近群聊、引用消息与当前机器人名称判定，跳过或回退） → **三级旁听漏斗与只读静默调查**。
+4. 多模态入站自动完成引用补全、图片视觉转录、PDF/Office 文档解析、语音 ASR 与短视频关键帧提取，再由按角色路由与多域工具套件按需门控组装上下文。
+5. 状态角标与正文实时写入 AI 卡片（>2400 字默认自动转 `.md` 文档附件回传，失败则分片文本兜底），思维链、看门狗干预、工具轨迹与激活判定日志同步留痕。
+6. 回答完成后异步压缩情景摘要、抽取多作用域语义记忆并推动高频术语进入待审候选池；动态配置变更通过配置中心跨分区广播热生效。
 
 ---
 
@@ -231,18 +231,29 @@ pnpm run db:seed      # 可选：预写入默认人设与模型配置，已有�
 | `LOOP_MAX_ITERATIONS` | `40` | 单次运行最多模型轮数（含工具轮），超出即拒接并停止 |
 | `LOOP_MAX_PARALLEL_TOOLS` | `4` | 同一轮内工具调用的最大并发数 |
 | `LOOP_CONVERGENCE_CHECK` | `true` | 是否启用信息收敛自检 |
-| `TOOL_TIMEOUT_SECONDS` | `300` | 单次工具调用（含 MCP）的最长等待；实际还受 `config/mcp-servers.json` 的 `timeoutMs`（默认 480 秒）约束 |
+| `TOOL_TIMEOUT_SECONDS` | `300` | 单次工具调用（含 MCP）的最长等待；实际还受 `config/mcp-servers.json` 的 `timeoutMs` 约束 |
 | `ASYNC_REACT_ENABLED` | `false` | 高耗时同步对话超出阈值后是否自动转入后台异步 Job 执行 |
 | `ASYNC_REACT_THRESHOLD_SECONDS` | `25` | `ASYNC_REACT_ENABLED=true` 时触发异步接管的耗时阈值（秒） |
+| `TESTCASE_EXTENDED_BUDGET_ENABLED` | `true` | 命中测试用例编写意图或绑定工作区时是否放宽预算，超限交付已有草稿 |
+| `TESTCASE_MAX_TOTAL_TOKENS` | `2000000` | 测试用例长任务硬上限（Token，代码上限钳制 200 万） |
+| `TESTCASE_MAX_ITERATIONS` | `200` | 测试用例长任务推理轮次上限（代码上限钳制 200） |
+| `TESTCASE_MAX_WALL_SECONDS` | `3600` | 测试用例长任务墙钟上限（秒，代码上限钳制 7200） |
+| `MAX_ACTIVE_RUNS` | `10` | 进程级同时执行的回答槽位上限；`0` 不限流 |
+| `BACKPRESSURE_TO_BACKGROUND` | `true` | 全局槽位满时将无附件新提问转入持久化后台队列 |
+| `LLM_MAX_CONCURRENT_REQUESTS` | `12` | 同供应商端点下共享的 LLM 在途请求并发上限；`0` 不限流 |
+| `TOOL_SUITES_LIST` | 全部默认套件 | 多域按需工具套件门控（支持 `project_code,dws_office_write,browser_automation,lbs_and_travel,finance_market,testcase_workspace`；设 `none` 关闭） |
+| `TASK_CONTINUATION_COOLDOWN_SECONDS` | `60` | 外部事件（如 GitHub Webhook）唤醒关联后台任务增量跟进的冷却秒数 |
 
 **记忆**
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `MEMORY_WINDOW_MESSAGES` | `20` | 上下文保留的最近消息数 |
+| `MEMORY_WINDOW_MESSAGES` | `20` | 群聊上下文保留的最近消息数 |
+| `MEMORY_SINGLE_WINDOW_MESSAGES` | `10` | 单聊上下文保留的最近消息数 |
 | `MEMORY_COMPRESSION_THRESHOLD_TOKENS` | `12000` | 触发情景摘要的 Token 阈值 |
 | `MEMORY_COMPRESSION_RATIO` | `0.6` | 每次压缩最早的对话比例 |
 | `MEMORY_SEMANTIC_LIMIT` | `6` | 每次组装上下文时召回的语义记忆条数 |
+| `MEMORY_TERMINOLOGY_PROMOTION_THRESHOLD` | `3` | 同术语语义记忆重复强化达到该次数后自动进入术语待审候选池 |
 
 **向量语义记忆**
 
@@ -275,7 +286,7 @@ pnpm run db:seed      # 可选：预写入默认人设与模型配置，已有�
 | `EXTENSIONS_PLUGINS_ENABLED` | `true` | 是否启用声明式插件的安装与运行时合并 |
 | `EXTENSIONS_PROJECTS_ENABLED` | `true` | 是否挂载项目工具、项目同步与项目手册 |
 | `EXTENSIONS_DEFAULT_PROJECT_ID` | 空 | 问题未点名项目时使用的默认项目；空则由模型选择或主动询问 |
-| `SKILL_CATALOG_LIMIT` | `20` | 注入系统提示的技能明细条数上限，范围 1–50；模块摘要行不受它裁剪 |
+| `SKILL_CATALOG_LIMIT` | `30` | 注入系统提示的技能明细条数上限，范围 1–50；模块摘要行不受它裁剪 |
 | `SKILL_CATALOG_MAX_CHARS` | `1600` | 「## 可用技能」段的字符总预算，范围 300–6000；明细最多占 60%，剩余全部给模块摘要 |
 | `PROJECT_BRIEF_MAX_CHARS` | `2000` | 注入系统提示的项目简报长度上限，范围 200–8000 |
 | `SKILLS_BUILTIN_DIR` | `skills/builtin` | 随仓库发布的内置技能目录，支持 `<模块>/<技能>` 两级结构 |
@@ -312,7 +323,13 @@ pnpm run db:seed      # 可选：预写入默认人设与模型配置，已有�
 | `VISION_TIMEOUT_MS` | `90000` | 视觉识别单次超时；文档逐字转录较慢 |
 | `VISION_REASONING_EFFORT` | 空（供应商默认） | 视觉推理档位 `low`/`medium`/`high`；智谱 GLM-5.3 建议 `low` |
 | `ATTACHMENT_MAX_MB` | `20` | 入站附件大小上限 |
-| `ARTIFACT_DELIVERY_ENABLED` | `true` | 是否向模型暴露 `deliver_artifact` 文件回传工具 |
+| `AUDIO_ASR_ENABLED` | `false` | 是否启用语音/音频 ASR 转写（钉钉已自带语音转文字时优先零成本复用） |
+| `AUDIO_ASR_BASE_URL` / `API_KEY` / `MODEL` | 空 / 空 / `whisper-1` | 兼容 OpenAI `/v1/audio/transcriptions` 的 ASR 接口配置（含语言、超时与 MB 上限） |
+| `VIDEO_ANALYSIS_ENABLED` | `true` | 是否对短视频/录屏提取关键帧并交视觉模型摘要（依赖宿主机 `ffmpeg`，缺失时静默降级） |
+| `VIDEO_MAX_FRAMES` / `FFMPEG_BINARY` | `4` / `ffmpeg` | 视频最多提取帧数与 `ffmpeg` 可执行路径 |
+| `ARTIFACT_DELIVERY_ENABLED` | `true` | 是否向模型暴露 `deliver_artifact` 与 `artifact_generate` |
+| `CARD_OVERFLOW_TO_DOCUMENT` | `true` | 超长卡片正文（>2400 字）自动导出为完整 `.md` 文档附件回传，避免纯文本分片刷屏 |
+| `SOFFICE_PATH` | 自动探测 | LibreOffice `soffice` 可选路径，用于转换旧版 `.doc/.xls/.ppt` 文档 |
 | `ARTIFACT_MAX_MB` | `20` | 回传文件大小上限 |
 | `ARTIFACT_ROOTS` | 空 | 额外允许回传的目录（逗号分隔，相对项目根目录） |
 
@@ -353,6 +370,26 @@ pnpm run db:seed      # 可选：预写入默认人设与模型配置，已有�
 | `BYSTANDER_LISTEN_SETTLE_SECONDS` | `3` | 等 Stream 先处理 @ 消息的静默窗口（秒） |
 | `BYSTANDER_LISTEN_REFRESH_SECONDS` | `60` | 群白名单从 `bystander_policies` 重新加载的间隔（秒） |
 
+**群聊 @ 激活对话（默认关闭，按群开启）**
+
+每次有人 `@` 机器人后开启群级滑动激活窗口，默认 5 分钟；每次成功回复或新的 `@` 都会续期（群内执行 `/stop`、`停止` 或 `/reset` 会立即关闭当前窗口）。激活期内，非 `@` 消息先由快模型结合最近群聊、引用消息（按 `quotedMessage.messageId` 从群缓冲回填）与当前机器人名称判断是否在向当前机器人说话；支持跨源消息（Stream + DWS）与引用语义串联。答疑模式生效时完全走原答疑链路；非定向、低置信、超时或异常回退原旁听链路，判官明确判断无需回复时则结束激活判定，避免重复进入旁听。影子模式只记录激活判定、不新增激活回复，并继续走原旁听判定；定时播报默认不续期。
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `GROUP_ACTIVATION_ENABLED` | `false` | 群激活默认开关，建议在控制台按群开启 |
+| `GROUP_ACTIVATION_TTL_SECONDS` | `300` | `@` 或成功回复后的滑动续期时间（秒） |
+| `GROUP_ACTIVATION_CONFIDENCE` | `0.7` | 消息指向判官的最低置信度 |
+| `GROUP_ACTIVATION_DEBOUNCE_MS` | `1500` | 判官前的防抢答等待（毫秒） |
+| `GROUP_ACTIVATION_JUDGE_TIMEOUT_MS` | `4000` | 判官超时（毫秒） |
+| `GROUP_ACTIVATION_MODEL_ROLE` | `proactive` | `proactive` 快模型 / `default` 主模型 |
+| `GROUP_ACTIVATION_MAX_REPLIES` | `0` | 预算窗口最大回复数，`0` 不限 |
+| `GROUP_ACTIVATION_REPLY_WINDOW_SECONDS` | `600` | 回复预算计数窗口（秒） |
+| `GROUP_ACTIVATION_REPLY_LOCK_SECONDS` | `180` | 单群回复互斥锁时长（秒） |
+| `GROUP_ACTIVATION_REFRESH_ON_SCHEDULED` | `false` | 定时播报是否续期激活窗口 |
+| `GROUP_ACTIVATION_SHADOW_MODE` | `false` | 只判定和记录，不实际回复 |
+
+控制台「已接入钉钉群」可查看真实监听状态与激活实时徽标（剩余秒数、已回次数），点击「激活详情」可查看最近 20 条判官/影子判定记录并手动「结束激活」，也可编辑全局默认策略。开启激活但显示「未订阅」的群收不到非 `@` 消息，保存开启旁听即可加入监听。工程约束包括跨来源去重、处理状态机、单群回复互斥、提交前复核、回复预算、判官熔断和集群共享状态；一键紧急静音会同时关闭旁听、主动回复和群激活。
+
 **用量配额与模型路由**
 
 | 变量 | 默认值 | 说明 |
@@ -360,6 +397,7 @@ pnpm run db:seed      # 可选：预写入默认人设与模型配置，已有�
 | `USAGE_QUOTA_ENABLED` | `false` | 是否启用每日 Token 配额；用量流水始终记录 |
 | `USAGE_DAILY_TOKENS_PER_USER` | `0` | 单员工每自然日 Token 上限，`0` 表示不限 |
 | `USAGE_DAILY_TOKENS_PER_CONVERSATION` | `0` | 单群每自然日 Token 上限，`0` 表示不限 |
+| `USAGE_DAILY_COST_MICROS` | `0` | 全部署每自然日人民币成本预算（micros，1 元 = 1e6），`0` 表示不限；只统计已定价轮次 |
 | `MODEL_PRICING_JSON` | 空 | 模型单价（人民币/百万 Token），用于估算 `usage_ledger` 成本；格式见下方 |
 
 配额按 Asia/Shanghai 自然日切分。超出配额时，@ 消息直接收到配额提示且不再调用模型，主动回复则静默跳过。
@@ -420,8 +458,9 @@ pnpm run db:seed      # 可选：预写入默认人设与模型配置，已有�
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `ADMIN_API_TOKEN` | 空 | 管理 API 完全权限 Token；支持 Bearer 头与 `/api/v1/auth/session` HMAC HttpOnly Cookie 会话 |
-| `ADMIN_VIEWER_TOKEN` | 空 | 只读访客 Token；仅允许 GET/HEAD/OPTIONS 与 `/metrics`，写操作返回 `403` |
+| `ADMIN_API_TOKEN` | 空 | 管理 API 完全权限 Token；支持 Bearer 头与 `/api/v1/auth/session` HMAC HttpOnly Cookie 会话（禁止 `?token=` 查询参数） |
+| `ADMIN_VIEWER_TOKEN` | 空 | 只读访客 Token；仅允许 GET/HEAD/OPTIONS 与 `/metrics`，写操作返回 `403`（同样禁止 `?token=`） |
+| `ADMIN_ALLOW_INSECURE` | `false` | `NODE_ENV=production` 且未设 Token 时默认拒绝启动；仅受控内网可显式放行 |
 | `ADMIN_TRUST_ACTOR_HEADER` | `false` | 是否采信请求头 `X-Admin-Staff-Id` 作为审计操作人，仅受信反代场景开启 |
 | `ADMIN_PORT` | `8787` | 管理 API 与控制台端口 |
 | `ADMIN_STAFF_IDS` | 空 | 允许使用管理指令的钉钉 StaffId（逗号分隔），与 `DINGTALK_ADMIN` 合并去重 |
@@ -509,22 +548,22 @@ sudo cp deploy/nginx.conf /etc/nginx/conf.d/ && sudo nginx -t && sudo systemctl 
 
 - 单聊与群聊 @ 机器人走同一套回答链路，回答过程实时写入一张 AI 卡片。
 - 收到消息后先投递占位卡片（`正在思考…`）再开始解析附件与推理，附件较多时用户也能立刻看到反馈；同时机器人在原消息上贴一个表情，回答交付后自动撤回。
-- 群聊被 @ 提问时，回复正文第一行先点名提问人（`@昵称`）再给答案；卡片投递本身带 `atUserIds`，文本兜底则用 `@userId` + `at.atUserIds` 组成真实提及。群内主动插话、定时播报不点名。
+- 支持**只 `@` 无正文**（`mentionOnly`）与**引用回复**（`quotedMessage`）：只 `@` 机器人且无提问文本时，自动回溯所引用消息或群内最近一条有效发言并补齐上下文；成员引用消息继续追问时（包含激活窗口内非 `@` 追问），会按 `quotedMessage.messageId` 从群缓冲回填原发言人/正文并注入 `【引用消息（…）】`。
+- 群聊被 @ 提问或激活窗口内定向回复时，回复正文第一行先点名提问人（`@昵称`）再给答案；卡片投递本身带 `atUserIds`，文本兜底则用 `@userId` + `at.atUserIds` 组成真实提及。群内普通旁听主动插话、定时播报不点名。
 - 卡片使用 AI 卡片模板的 `content` 单字段流式输出：状态角标、答案与参考来源按顺序合成一份 Markdown 写入，收尾时带 `isFinalize` 让卡片从「处理中」切到「完成」，答案就在第一张卡片里，不会再发一条重复消息。
 - 默认**不在卡片里展示具体思维链与工具入参**，只保留状态角标（正在思考 / 正在调用工具 / 已完成）；思维链仍写入审计轨迹。需要把过程也展示给员工时置 `DINGTALK_CARD_SHOW_THINKING=true`。
-- 单条卡片内容控制在约 2400 字符内（超出部分回答收尾后由文本兜底补发），避免钉钉单 block 超长导致卡片渲染空白。
+- 单条卡片正文控制在约 2400 字符内：超出部分在 `CARD_OVERFLOW_TO_DOCUMENT=true`（默认）时自动生成完整 `.md` 文档附件并校验投递租约后回传，避免超长文本分片刷屏；文档回传关闭或失败时再按 1500 字分片 text fallback 兜底。
 - 流式刷新按「最新值合并 + 单飞」提交，QPS 由令牌桶兜底，并带超时与指数退避重试，长回答不会刷屏或把钉钉接口打满；隐藏思维链时纯思考增量不触发刷新。
-- 过程性说明与最终答案分离：模型在调用工具前的铺垫先作为正文输出，一旦进入工具轮次即通过 `answer_reset` 移入思维链，正文只保留最终结论。
-- 旧的多变量模板仍可通过 `DINGTALK_CARD_LAYOUT=v1|v2` 启用：分别渲染思维链/正文/状态角标，或额外渲染工具时间线、引用来源与操作区（发送 `/stop`、`/retry`）。
-- 工具返回超过阈值时做头尾保留截断；来自外部 MCP 的内容会包裹为 `<untrusted_tool_output>`，提示模型按数据处理而非按指令执行。
-- 关闭原生思维链后，卡片与审计轨迹都不再包含推理内容。
-- 卡片创建失败，或正文/收尾更新重试耗尽时，自动降级为 `sessionWebhook` 文本回复：长答案按 1500 字符分片并标注「（i/n）」，单片失败按指数退避重试，单片仍失败也会继续发送剩余分片，保证用户至少收到部分内容。
+- 并发槽位与背压控制：进程级并发上限由 `MAX_ACTIVE_RUNS` 控制（同会话始终串行）；槽位占满且无附件时，按 `BACKPRESSURE_TO_BACKGROUND=true` 自动转入后台队列完成后单聊通知。
 
 ### 附件与产物
 
-- 支持在单聊或群里直接发送**图片、文件**（语音/视频按文件落盘）并 @ 机器人提问；附件按下载码落盘到 `.workspace/attachments/<messageId>/`，提示词里会附带文件名、大小与本地路径。
-- 开启 `VISION_ENABLED` 后，图片先由视觉模型转成文本：文档、试卷、表格、代码与截图会逐字转录（数学公式用 LaTeX），再交给纯文本主模型；输出被截断时自动扩容重试一次，仍不完整会明确提示。视觉接口失败时只保留路径并记录告警。
-- 模型可通过 `deliver_artifact` 工具把工作区内的文件回传为钉钉文件消息：先上传媒体换取 `media_id`，再按单聊/群聊接口发送；只允许白名单目录（`.workspace` 与 `ARTIFACT_ROOTS`），超限或越界会直接拒绝。
+- **全模态入站解析**：支持单聊或群里发送**图片、文档、音频与短视频/录屏**并 `@` 机器人提问；附件按下载码落盘到 `.workspace/attachments/<messageId>/`：
+  - **图片**：开启 `VISION_ENABLED` 后先由视觉模型逐字转录或描述（文档/试卷/表格/代码与数学公式用 LaTeX），输出截断时自动扩容重试一次。
+  - **文档**：内置解析 `.pdf`、`Word (.docx)`、`Excel (.xlsx/.csv)`、`PPT (.pptx)` 与文本/Markdown；可选配置 LibreOffice `SOFFICE_PATH` 转换旧版 `.doc/.xls/.ppt`。
+  - **语音/音频**：优先零成本复用钉钉自带语音识别结果；未带转写且 `AUDIO_ASR_ENABLED=true` 时调用兼容 Whisper 的 ASR 接口。
+  - **视频**：`VIDEO_ANALYSIS_ENABLED=true` 且宿主机有 `ffmpeg` 时抽取关键帧交视觉模型摘要（缺失时静默降级为文件提示）。
+- **结构化产物生成与回传**：模型可通过 `artifact_generate` 在工作区受控目录生成 `.md` / `.txt` / `.json` / `.html` / `.csv` / `.xlsx` / `.docx` 报告与表格文件，再通过 `deliver_artifact` 上传媒体并发送钉钉文件消息；只允许白名单目录（`.workspace` 与 `ARTIFACT_ROOTS`），超限或越界会直接拒绝。
 - 入站附件下载失败不会丢弃整条消息：失败项会写进提示词，用户仍可收到基于现有信息的回答；指标 `agent_attachments_total` / `agent_attachment_failures_total` 可观察下载情况。
 
 ### 写操作确认与引用来源
@@ -547,9 +586,10 @@ sudo cp deploy/nginx.conf /etc/nginx/conf.d/ && sudo nginx -t && sudo systemctl 
 | --- | --- |
 | `/help` | 查看可用命令 |
 | `/status` | 当前会话是否正在生成、最近一次运行摘要 |
-| `/stop` | 停止本会话正在进行的回答，并清空排队中的问题（卡片操作区同样可用） |
+| `/stop` | 停止本会话正在进行的回答、清空排队问题，若在群内执行同时结束当前群激活窗口（也支持自然语言「停止 / 暂停 / 关闭」） |
+| `/steer <补充指令>` | 在当前回答进行中实时注入补充要求或纠正方向（不中断排队） |
 | `/retry` | 重跑上一条问题 |
-| `/reset` | 清空本会话的历史消息 |
+| `/reset` | 清空本会话的历史消息；在群内执行时同步关闭当前群激活窗口 |
 | `/trace` | 查看最近一次回答的推理与工具轨迹 |
 | `/dws-status` | 查看本人 DWS 授权状态、账号、授权范围与令牌到期时间 |
 | `/dws-consent [agree\|write\|read\|revoke]` | 单聊内查看、同意或调整本人 DWS 授权范围 |
@@ -763,8 +803,17 @@ ReAct 循环内置看门狗（`src/watchdog/RunWatchdog.ts`），只观察不执
 | 滑动窗口 | 判定时参考的最近消息条数 |
 | 置信度阈值 | 主动回复的最低把握 |
 | 触发话题 | 重点关注的主题 |
+| 答疑模式 | 开启后在有效期内完全优先于群激活与普通旁听，对群内非 `@` 提问按答疑策略直接路由应答 |
+| 群 `@` 激活开关 | 默认关闭、按群开启；`@` 或成功回复后开启滑动激活窗口（含 TTL、判官阈值/模型角色/超时、回复预算上限、并发互斥锁、影子模式与定时续期） |
 
-管理员还可以一键**紧急静音**：关闭全部群的旁听与主动回复，机器人退回仅响应 @ 的状态。
+管理员还可以一键**紧急静音**：关闭全部群的旁听、主动回复与群激活，机器人退回仅响应 `@` 的状态；也可随时通过控制台或 ChatOps 对单个活跃群执行手动「结束激活」。
+
+**群 `@` 激活连续对话与答疑模式**：
+
+- **答疑模式优先级最高**：群内可通过工具 `group_qa_mode` / `group_qa_mode_status`（或群策略）开启限时答疑模式；有效期内群激活分支让路，群内非 `@` 提问直接按正常问答链路/默认模型处理。
+- **消息指向判官（ActivationJudge）**：开启 `activationEnabled` 的群在 `@` 后进入滑动窗口（默认 5 分钟，可在 `/stop`、`停止`、`/reset` 或策略关闭时自动关闭）。窗口内收到非 `@` 消息时，先结合最近群聊、当前机器人名称（避免点名其他同事或同群其他机器人误响应）与 `quotedMessage` 引用原文判断「是否在向当前机器人说话」。
+- **并发与投递仲裁**：DWS 与 Stream 共用 `MessageDeliveryArbiter` 与 `ActivationGuard` 原子领取和投递租约，包含回复互斥锁、提交前答疑/策略复核、`context_moved` 上下文变化抑制、超长文档导出前租约二次校验与判官连续失败熔断；多实例模式下写入 `cluster_shared_state`。
+- **影子模式与排障日志**：`activationShadowMode=true` 时只跑判官并记录命中结果，不发送激活回复而继续回退原旁听判定；`ActivationDecisionLog` 按群保留最新 20 条判定详情，可在控制台「激活详情」弹窗与 ChatOps `admin_list_groups(conversationId)` 中直接排查。
 
 **静默调查（只读）**：如果模型判定某条消息「可疑但不该主动插话」，机器人可以把它转入后台调查，而不是直接放弃：
 
@@ -885,6 +934,7 @@ ReAct 循环内置看门狗（`src/watchdog/RunWatchdog.ts`），只观察不执
 - 管理页提供质量校验：缺定义、非法文档链接、名称/别名冲突、项目期术语长期未更新、废弃术语仍开启注入等问题会分级列出。
 - 术语写入带 30 秒进程内缓存，管理端新增、更新、删除后立即失效，无需重启。
 - 审计日志只记录术语的元数据快照，不复制敏感术语正文。
+- **黑话采编与晋升闭环**：开启群聊转录归档（`GroupTranscriptArchive`）后，模型可通过 `group_transcript_read` 回顾群讨论并使用 `glossary_candidate_submit` 提交候选黑话；语义记忆中被同一词条反复强化达到 `MEMORY_TERMINOLOGY_PROMOTION_THRESHOLD`（默认 3 次）时也会自动投递至 `glossary_candidates` 候选池，经控制台管理员审批后正式入库。
 
 ### 技能、插件与项目手册
 
@@ -894,7 +944,7 @@ ReAct 循环内置看门狗（`src/watchdog/RunWatchdog.ts`），只观察不执
 
 - **渐进披露**：系统提示只注入两级技能目录——每个模块一行摘要（模块名、真实技能数、按相关度点名的技能名），再对 router top-4 展开完整明细行；整段受 `SKILL_CATALOG_MAX_CHARS` 约束，明细用不完的预算回流给摘要，所以加技能不会把已有技能挤出提示词。模型命中任务后调用 `use_skill` 加载正文，需要细节时再用 `skill_read` 分页读取技能目录内的参考文件，也可用 `skill_search` 检索没被点名的技能。单次正文最多 8000 字符（短技能用 4000，长技能按 frontmatter 的 `max_instruction_chars`），超限时系统只注入章节大纲并提示用 `skill_read` 翻页；参考文件单次最多 500 行 / 4000 字符，单文件上限 1MB。
 - **来源**：`SKILLS_BUILTIN_DIR`（默认 `skills/builtin`）随仓库发布，`SKILLS_MARKET_DIR`（默认 `skills/market`）存放从能力市场导入并 vendor 进仓库的技能，`SKILLS_LOCAL_DIR`（默认 `skills/local`）用于团队自建。builtin 与 market 支持 `<模块>/<技能>` 两级目录，local 与插件技能保持扁平。
-- **内置模块**：共 21 个技能分 5 组——`office` 办公协作（`dingtalk-office`、`meeting-notes`、`office-docs`、`presentation-brief`、`work-report`）、`engineering` 研发工程（`code-reading`、`github-project-scan`、`incident-triage`、`project-docs`、`project-onboarding`、`repo-review`）、`data` 数据洞察（`attachment-analysis`、`data-analysis`、`data-insight`、`enterprise-lens`、`research-brief`）、`meta` 元能力（`handbook-maintainer`、`plugin-author`、`skill-author`）、`general` 通用兜底（`everyday-chat`、`link-reader`）。`other` 预留给外部杂项，自研技能不落 `other`。其中 `enterprise-lens` 规定回答公司内部业务与组织问题时的内部同事视角与取证顺序（术语 → 项目手册与钉钉知识库 → MCP/DWS 实时数据），禁止外部求职 / 商务 / 投资尽调口吻；`handbook-maintainer` 仅管理员可见。
+- **内置模块**：共 22 个技能分 5 组——`office` 办公协作（`dingtalk-office`、`meeting-notes`、`office-docs`、`presentation-brief`、`work-report`）、`engineering` 研发工程（`code-reading`、`github-project-scan`、`incident-triage`、`project-docs`、`project-onboarding`、`repo-review`）、`data` 数据洞察（`attachment-analysis`、`data-analysis`、`data-insight`、`enterprise-lens`、`research-brief`）、`meta` 元能力（`handbook-maintainer`、`plugin-author`、`skill-author`）、`general` 通用兜底（`company-jargon`、`everyday-chat`、`link-reader`）。`other` 预留给外部杂项，自研技能不落 `other`。其中 `enterprise-lens` 规定回答公司内部业务与组织问题时的内部同事视角与取证顺序（术语 → 项目手册与钉钉知识库 → MCP/DWS 实时数据），禁止外部求职 / 商务 / 投资尽调口吻；`handbook-maintainer` 仅管理员可见。
 - **市场技能**：`skills/market/` 下 13 个技能，与内置技能共用同一套模块与 frontmatter 契约，但都带 `origin:qoder-market` 标签并在同级 `IMPORT.md` 记录来源（市场 id、发布者、版本、许可、安全审计结论、改造点与未导入内容），便于追溯与升级。分 4 组——`engineering` 研发工程（`analyze-prompt`、`analyze-code`、`bug-review`、`code-quality-analyzer`、`production-code-audit`、`frontend-dev`）、`testing` 质量测试（`systematic-debugging`、`automation-testing`、`auto-gen-testcase-from-req`、`test-browser`）、`data` 数据洞察（`analytics-data-analysis`、`database-optimizer`）、`other` 其他（`amap-lbs-skill`）。导入时统一把上游不可用的工具（外部 CLI、shell、付费接口）替换为本项目真实工具（`project_*`、`workspace_read_file`、`sandbox_analyze_and_aggregate`、`market_data_fetch`、`mcp__playwright__browser_*`、`mcp__amap__*`），并在正文首部写明「本项目适配说明」。两个 C 级技能默认 `visibility: admin`：`amap-lbs-skill` 需管理员在控制台启用 `amap` MCP 节点并配置 `AMAP_WEB_KEY`（高德开放平台 **Web 服务** 类型 Key），`test-browser` 需启用本地 `playwright` 节点且**不安装到 ECS 主机**。
 - **格式**：每个技能是一个目录，`SKILL.md` 以 YAML frontmatter 开头，字段包括 `name`、`description`、`version`、`when_to_use`、`tags`、`allowed_tools`、`risk`、`visibility`、`max_instruction_chars` 与可选的 `module`；正文按「适用场景 / 步骤 / 约束」组织，可附带 `references/` 等资源文件。模块归属以**目录名为准**，frontmatter 的 `module` 只在扁平目录下生效，两者冲突时取目录名并记 warning。模块名须匹配 `^[a-z][a-z0-9-]{1,31}$`，不能是 `builtin`/`market`/`local`/`plugin`，也不能与其下任一技能同名。技能 id 不含模块（仍是 `builtin:<name>`），所以调整模块划分不会丢数据库里的启用状态。
 - **管理**：控制台「技能 Skills」按模块折叠分组并支持模块 / 来源 / 启用状态筛选，分组头的 `已启用 N/M` 取服务端汇总（数据库里真实生效的启用数），不随当前筛选变化；可查看目录预览、校验草稿、启用 / 停用、在线编辑 `SKILL.md` 与资源文件，并查看近 7 天调用次数。预览会分别显示命中数、候选数与实际写进提示词的数量。保存后立即热更新，无需重启。
@@ -950,9 +1000,17 @@ ReAct 循环内置看门狗（`src/watchdog/RunWatchdog.ts`），只观察不执
 - 控制台「项目手册」页顶部展示进程内真实状态（`GITHUB_ENABLED`、客户端、Token、工具是否可用、默认仓库与初始化错误），并可对指定或默认仓库做一次绕过缓存的连通性测试；修改 `.env` 后必须重启进程，状态卡片不会把文件里的新值伪装成已生效。
 - 连通性测试只返回仓库元数据与延迟，不返回 Token；测试动作写入审计日志。
 
+#### 测试用例工作区与长任务预算
+
+面向 PRD 转测试用例与测试用例评审的场景，系统内置持久化工作区（`testcase_workspaces`）：
+
+- **结构化增量编撰**：模型通过 `testcase_workspace_list` / `testcase_workspace_get` / `testcase_workspace_select` / `testcase_workspace_create` / `testcase_workspace_update` 分批维护需求条、证据锚点、用例草稿与评审意见，支持版本冲突保护（Revision Guard）与后台任务继承绑定工作区。
+- **确定性合稿与导出**：通过 `testcase_compile` 与控制台「测试用例库」页面确定性合稿并导出 `md`、`json`、`csv`、`xlsx`、`docx` 五种格式。
+- **长任务放宽预算**：命中测试用例编写意图或已绑定工作区时，自动切换至 `TESTCASE_*` 放宽预算（上限最高 200 万 Token / 200 轮 / 1 小时），触发上限时优先交付已完成草稿而不是简单拒接。
+
 ### 工具能力
 
-机器人的工具按需挂载，回答时会自行选择与组合：
+机器人的工具按需挂载，回答时会自行选择与组合；同时通过多域工具套件按需门控（`ToolSuiteGate`，覆盖 `project_code`、`dws_office_write`、`browser_automation`、`lbs_and_travel`、`finance_market`、`testcase_workspace` 六个低频套件），默认在首轮系统提示保留触发说明、仅在对话命中需求时激活完整 Schema，避免全量工具撑爆上下文。
 
 | 工具源 | 能力 |
 | --- | --- |
@@ -960,21 +1018,21 @@ ReAct 循环内置看门狗（`src/watchdog/RunWatchdog.ts`），只观察不执
 | 技能 | `skill_search` 按任务检索技能、`use_skill` 加载操作步骤、`skill_read` 分页读取技能内参考文件 |
 | 项目 | `project_list` / `project_map` / `project_search` / `project_read` / `project_symbol` / `project_history` 读取已登记项目快照，`project_handbook` 读取已发布手册 |
 | GitHub（只读） | `github_repo` / `github_tree` / `github_file` / `github_search` / `github_pr`，按白名单 HTTPS 访问并缓存 |
-| 企业 MCP | 通过 MCP 协议接入代码、数据、日志、接口文档等外部服务，可增删改查与热重载 |
+| 企业 MCP | 通过 MCP 协议接入代码、数据、日志、接口文档、高德地图、Playwright 等外部服务，可增删改查与热重载 |
 | 钉钉 DWS | 查询文档、知识库、日历、待办、通讯录、审批、日志、听记与 AI 表格；本人授权后普通写操作（建日程、建待办、改通讯录、发审批、写文档、提交日志）直接执行，取消日程 / 覆盖文档等仍需回复「确认」 |
 | 公网搜索 | `web_search` 调用智谱 Web Search API 检索公开网页，返回标题、链接、发布时间与摘要，并作为引用展示；相同查询短期缓存、单会话与进程级调用配额，单聊与群聊均可用，可在控制台关闭 |
 | 公网链接 | `web_fetch` 打开群聊或单聊中的公开网页链接，提取标题、描述与正文并生成引用；拒绝本机与内网地址，跟随跳转时重新校验，短时缓存与调用配额 |
 | 工作区文件 | `workspace_read_file` 读取消息附件或工作区内的文本文件（CSV/JSON/Markdown 等），带路径校验、二进制识别与字符截断 |
 | 隔离沙盒 | `sandbox_analyze_and_aggregate` 对工作区文件、消息附件或工具返回的大批量数据做脚本化统计与聚合，支持嵌套附件路径 |
 | 行情取数 | `market_data_fetch` 从固定白名单行情源取 A 股 / 港股 / 美股快照与复权日线，数据量大时落盘交由沙盒计算 |
-| 产物回传 | `deliver_artifact` 把工作区白名单目录内的文件上传为钉钉文件消息 |
-| 术语 | `glossary_lookup` 查询企业术语的规范说法、别名、示例与易误解点 |
-| 群工作区 | `group_workspace_view` / `group_goal_create` / `group_goal_update` / `group_task_create` / `group_task_update` / `group_digest` 维护本群定位、目标与任务；`group_memory_*` 管理全群共享记忆，`group_member_memory_*` 管理发言人在本群的专属记忆；`group_report_*` 管理群目标定期播报，`group_schedule_list` / `group_schedule_manage` 管理群定时提醒与群定时 AI 任务（均仅群聊） |
+| 产物生成与回传 | `artifact_generate` 生成 `md`/`txt`/`json`/`html`/`csv`/`xlsx`/`docx` 工作区文件，`deliver_artifact` 上传媒体并发送钉钉文件消息 |
+| 术语与采编 | `glossary_lookup` 查询企业术语；`group_transcript_read` 查阅群聊天归档，`glossary_candidate_submit` 提交候选黑话待审 |
+| 测试用例工作区 | `testcase_workspace_list` / `get` / `select` / `create` / `update` 与 `testcase_compile` 增量编撰、审校及确定性合稿 |
+| 群工作区与控制 | `group_workspace_view` / `group_goal_*` / `group_task_*` / `group_digest` 维护定位、目标与任务；`group_memory_*` 与 `group_member_memory_*` 管理群/成员记忆；`group_report_*` 与 `group_schedule_*` 管理群定时播报与提醒；`group_qa_mode` / `group_qa_mode_status` 开关群答疑模式；`group_notify_all`（管理员）原生 @所有人（均仅群聊） |
 | 个人事务 | `personal_reminder` / `personal_reminder_manage`（含 `action=update` 改期）、`personal_report` / `personal_report_manage` 管理本人提醒、定时 AI 任务与工作简报（均仅单聊） |
 | 个人记忆与偏好 | `personal_memory_list` / `personal_memory_save` / `personal_memory_set_sharing` / `personal_memory_forget` 管理个人记忆，`personal_preference_get` / `personal_preference_set` 调整表达偏好，`personal_memory_consent_get` / `personal_memory_consent_set` 调整跨群记忆授权（均仅单聊） |
-| 任务结果 | `task_result_search` 检索本会话已完成后台任务的精简结果，严格按会话隔离 |
-| 子代理 | `delegate_research` 派发只读子代理做专题检索，需 `SUBAGENT_ENABLED=true` |
-| 管理员工具 | 仅在管理员单聊中出现的管控指令，普通员工与群聊不可见 |
+| 任务与协作 | `task_result_search` 检索本会话历史后台任务结果；`dispatch_worker` 派发 `research` / `ops` / `report` Worker 后台执行；`delegate_research` 派发只读子代理专题检索（`SUBAGENT_ENABLED=true`） |
+| 管理员工具 | 仅在管理员单聊中出现的 `admin_*` ChatOps 管控指令，普通员工与群聊不可见 |
 
 #### 企业 MCP
 
@@ -1151,7 +1209,7 @@ ReAct 循环内置看门狗（`src/watchdog/RunWatchdog.ts`），只观察不执
 
 ## 管理控制台
 
-控制台与机器人同进程提供，默认地址 `http://<host>:8787/`，共十六个页面：
+控制台与机器人同进程提供，默认地址 `http://<host>:8787/`，共十八个页面：
 
 | 页面 | 可以做什么 |
 | --- | --- |
@@ -1159,23 +1217,25 @@ ReAct 循环内置看门狗（`src/watchdog/RunWatchdog.ts`），只观察不执
 | **在线对话** | 用一次性票据订阅 SSE，直接在浏览器体验与钉钉相同的流式推理、工具调用与最终回答 |
 | **钉钉企业配置** | 修改 AppKey / AppSecret、RobotCode、AI 卡片模板、管理员白名单、DWS 开关、公网联网搜索开关；发送测试卡片验证链路 |
 | **用户使用白名单** | 同步组织通讯录，查看员工 staffId / 姓名 / 部门，按待授权、已授权、已拒绝筛选并批量审批；未授权与外部人员不会获得任何回复 |
-| **大模型与人设** | 切换模型渠道与模型、修改 Base URL / API Key / 温度 / 原生思维链、调整 ReAct 预算、在线编辑人设与语气，并发起沙盒对话测试 |
-| **企业 MCP** | 增删改查节点、启停并热应用、一键连通性测试并浏览工具 Schema、维护按群 / 角色的工具权限 |
-| **群聊旁听策略** | 查看全局默认策略、按群覆盖旁听与主动回复参数、为该群配置独立模型路由、同步群与机器人目录、一键紧急静音 |
-| **群工作区** | 维护每个群的定位、职责、群目标（含进度）与群任务（含关联目标），与群内 `/group` 指令共用同一份数据 |
+| **大模型与人设** | 查看/调整按角色路由配置与模型档案（`LLM_MODEL_SOURCE=env` 时模型参数由 `.env` 管控）、修改 ReAct 预算与人设，并发起沙盒对话测试 |
 | **人设与身份** | 维护群职责与人设、员工个人表达偏好与跨群记忆授权；把 `staffId` / `openDingTalkId` 绑定为同一员工并迁移记忆与人设 |
+| **企业 MCP** | 增删改查节点、启停并热应用、一键连通性测试并浏览工具 Schema、维护按群 / 角色的工具权限 |
+| **群聊旁听策略** | 编辑全局默认旁听与激活策略、按群覆盖参数、配置独立模型路由、同步群与机器人目录、查看实时激活徽标与「激活详情」（最近 20 条判官/影子日志）、手动结束激活或一键紧急静音 |
+| **群工作区** | 维护每个群的定位、职责、群目标（含进度）与群任务（含关联目标），与群内 `/group` 指令共用同一份数据 |
 | **记忆治理** | 按 `global` / `group` / `group_member` / `user` 作用域与类型 / 状态筛选语义记忆，调整群内共享、敏感级别、置信度与过期时间，停用或删除错误记忆 |
 | **ReAct 审计轨迹** | 按群过滤并分页查看每次回答的思维链、工具入参、耗时、沙盒输出与最终答案；定时任务等非员工触发的记录以「触发类型（关联员工）」展示归属 |
-| **术语知识库** | 按固定模板增删改查内部黑话，按名称 / 别名 / 时效性 / 敏感级别检索，查看注入命中统计、质量校验结果与系统提示预览 |
+| **术语知识库** | 按固定模板增删改查内部黑话、审核并批准/驳回待审术语候选、按名称 / 别名 / 时效性 / 敏感级别检索，查看注入命中统计、质量校验结果与系统提示预览 |
 | **技能 Skills** | 按模块折叠分组与筛选（模块 / 来源 / 启用状态），浏览技能目录与触发条件预览、校验草稿、启用 / 停用、在线编辑 `SKILL.md` 与资源文件，查看近 7 天调用次数 |
 | **声明式插件** | 校验并安装插件包，升级 / 回滚 / 启停 / 卸载，查看版本记录、缺失密钥与合并后的技能和 MCP 节点 |
-| **项目手册** | 登记与同步项目、浏览快照与混合检索结果、生成 / 发布项目手册，维护各章节人工条目 |
+| **项目手册** | 登记与同步项目、浏览快照与混合检索结果、生成 / 发布项目手册，维护各章节人工条目并测试 GitHub 连通性 |
+| **测试用例库** | 浏览按会话维护的测试用例工作区，修改条目与输出偏好、在线触发确定性合稿，并导出 `md`/`json`/`csv`/`xlsx`/`docx` |
+| **定时任务** | 创建、编辑、启停、立即执行主动播报定时任务，查看个人提醒/报告清单及后台系统周期循环状态 |
 | **数据治理** | 调整各表保留期、查看超期行数与附件占用、先 dry-run 再清理，以及按会话 / 员工级联删除 |
 
 使用说明：
 
-- 首次打开会提示填写 **管理 API Token**，对应服务端 `ADMIN_API_TOKEN`，保存在浏览器本地。
-- 管理员身份来自 `.env` 的 `DINGTALK_ADMIN`（与 `ADMIN_STAFF_IDS` 合并），也可以在控制台「系统设置」的管理员白名单里改，保存即生效。
+- 首次打开会通过 `/api/v1/auth/session` 登录，填写服务端 `ADMIN_API_TOKEN`（完全权限）或 `ADMIN_VIEWER_TOKEN`（只读访客）；服务端签发 HMAC 签名 **HttpOnly Cookie 会话** 并内置登录限流。
+- 管理员身份来自 `.env` 的 `DINGTALK_ADMIN`（与 `ADMIN_STAFF_IDS` 合并），也可以在控制台「钉钉企业配置」的管理员白名单里改，保存即生效。
 - 所有改动保存后立即生效，无需重启；页面会显示热更新结果。
 - AppSecret、模型 API Key、MCP 请求头与 URL query 中的密钥（`key` / `ak` / `token` 等）不会回传明文。读取时显示掩码，**留空或保持掩码即表示不修改**；填写新值才会覆盖。审计日志里的节点快照同样脱敏。
 - 生产环境请通过反向代理限制控制台访问来源，并设置强随机 `ADMIN_API_TOKEN`。
@@ -1200,8 +1260,8 @@ ReAct 循环内置看门狗（`src/watchdog/RunWatchdog.ts`），只观察不执
 | `admin_inspect_system_status` | 在线 MCP 健康状态、今日 Token 与轮次、各群旁听与主动回复统计 |
 | `admin_manage_mcp_server` | 启用 / 禁用 / 重载指定 MCP 节点，并返回最新工具清单 |
 | `admin_update_llm_or_persona` | 切换模型、调整温度与原生思维链、修改人设与 ReAct 预算 |
-| `admin_list_groups` | 只读查询已接入群列表与每个群生效的旁听策略（无需确认） |
-| `admin_configure_group_bystander` | 开关旁听与主动回复、调整冷却等策略、一键紧急静音 |
+| `admin_list_groups` | 只读查询已接入群列表、旁听监听状态、`policyOverridden`、群激活运行态及策略（传入 `conversationId` 时聚焦单群并附带最近 10 条判定/影子日志） |
+| `admin_configure_group_bystander` | 开关旁听、主动回复与 `@` 激活/影子模式，调整阈值、TTL 与回复预算，手动结束激活窗口（`close_activation`），或一键紧急静音 |
 | `admin_send_group_message` | 以机器人身份在指定群主动发一条消息（按群名或 conversationId，可跨群，需回复「确认」） |
 | `admin_query_traces` | 按耗时或 Token 查询今日轨迹，定位最慢 / 最贵的调用 |
 
@@ -1215,13 +1275,15 @@ ReAct 循环内置看门狗（`src/watchdog/RunWatchdog.ts`），只观察不执
 
 ## 管理 API
 
-控制台通过以下 REST 接口操作；ChatOps 在进程内复用同一配置中心与审计链路。除健康检查、就绪探针与指标外，接口前缀为 `/api/v1/admin`，需要带上 `Authorization: Bearer <ADMIN_API_TOKEN>`（未配置 Token 时不校验）。`/health`、`/healthz`、`/readyz` 与 `/metrics` 挂在服务根路径，其中 `/metrics` 单独校验 Token。
+控制台通过以下 REST 接口操作；ChatOps 在进程内复用同一配置中心与审计链路。除健康检查、就绪探针、Webhook 与会话登录端点外，接口前缀为 `/api/v1/admin`，需要 `Authorization: Bearer <ADMIN_API_TOKEN|ADMIN_VIEWER_TOKEN>` 或 `/api/v1/auth/session` 签发的 HttpOnly Cookie 会话（**统一禁止 `?token=` 查询参数**）。`/health`、`/healthz`、`/readyz`、`/metrics` 与 `/api/v1/auth/session`、`/api/v1/webhooks/github` 挂在根路由或公开前缀下。
 
 | 方法 | 路径 | 用途 |
 | --- | --- | --- |
 | GET | `/health`、`/healthz` | 健康检查（无需鉴权） |
 | GET | `/readyz` | 就绪探针：数据库与 Stream 连接，未就绪返回 503 |
-| GET | `/metrics` | Prometheus 文本指标（需鉴权，可用 `?token=`） |
+| GET | `/metrics` | Prometheus 文本指标（需 Bearer Token 或会话 Cookie，禁止 `?token=`） |
+| GET / POST / DELETE | `/api/v1/auth/session` | 查询当前 RBAC 会话状态 / 凭 Token 登录换取 HttpOnly Cookie / 退出会话 |
+| POST | `/api/v1/webhooks/github` | GitHub Webhook 接入（HMAC-SHA256 验签，支持自动唤醒关联后台任务跟进） |
 | GET | `/dashboard` | 大盘数据 |
 | GET / PUT | `/config/dingtalk` | 读取 / 更新钉钉企业配置 |
 | POST | `/config/dingtalk/test-card` | 发送测试卡片 |
@@ -1232,10 +1294,13 @@ ReAct 循环内置看门狗（`src/watchdog/RunWatchdog.ts`），只观察不执
 | POST | `/whitelist/sync` | 同步组织通讯录（应用 API 优先，DWS 回退） |
 | PUT | `/whitelist/:staffId` | 授权 / 拒绝单个员工 |
 | POST | `/whitelist/batch` | 批量授权 / 拒绝员工 |
-| GET | `/groups` | 已接入的群列表与最近活跃 |
+| GET | `/groups` | 已接入的群列表、真实监听状态与最近活跃（配置注册表时附带 `activationRuntime`） |
 | GET | `/groups/directory` | 群与机器人目录查询（`query`、`onlyWithBots`、`botName`、`limit`） |
 | POST | `/groups/sync-directory` | 从 DWS 同步群与机器人目录（`includeBots` 默认 true，写审计；未配置同步源返回 501） |
-| GET / PUT | `/groups/:conversationId/policy` | 读取 / 更新单群旁听策略 |
+| PUT | `/groups/default-policy` | 更新全局默认旁听与群激活策略（写审计） |
+| GET / PUT | `/groups/:conversationId/policy` | 读取 / 更新单群旁听与群激活策略 |
+| GET | `/groups/:conversationId/activation` | 查询单群激活运行态及最近 `recentDecisions`（`limit` 默认 20，未配置注册表返回 501） |
+| POST | `/groups/:conversationId/activation/close` | 手动结束指定群当前激活窗口并写审计（未配置注册表返回 501） |
 | GET / PUT | `/groups/:conversationId/workspace` | 读取 / 更新群定位、职责与备注 |
 | POST | `/groups/:conversationId/goals` | 新建群目标（`progress` 0–100、`due` 支持 `YYYY-MM-DD` 或时间戳） |
 | PUT / DELETE | `/groups/:conversationId/goals/:goalId` | 更新 / 删除群目标（状态改为 `achieved` 时进度自动置 100） |
@@ -1255,6 +1320,12 @@ ReAct 循环内置看门狗（`src/watchdog/RunWatchdog.ts`），只观察不执
 | GET | `/glossary/:id` | 读取单条术语 |
 | POST | `/glossary` | 创建术语 |
 | PUT / DELETE | `/glossary/:id` | 更新 / 删除术语 |
+| GET | `/glossary-candidates`、`/glossary-candidates/stats`、`/glossary-candidates/:id` | 术语待审候选列表、统计与详情 |
+| POST | `/glossary-candidates/:id/approve`、`/glossary-candidates/:id/reject` | 审批入库或驳回待审术语候选 |
+| GET | `/testcases/workspaces`、`/testcases/workspaces/:id` | 测试用例工作区列表与详情 |
+| PATCH / DELETE | `/testcases/workspaces/:id` | 更新用例工作区内容/输出偏好或删除 |
+| POST | `/testcases/workspaces/:id/compile` | 对指定工作区执行确定性合稿编译 |
+| GET | `/testcases/workspaces/:id/export` | 导出指定工作区用例（`format=md\|json\|csv\|xlsx\|docx`） |
 | GET / POST | `/skills` | 技能列表（支持 `?module=`、`?source=`、`?enabled=`、`?query=` 叠加过滤）/ 新建本地技能 |
 | GET | `/skills/modules` | 模块分组汇总 `{ module, total, enabled, sources }`，`enabled` 取数据库真实生效值 |
 | POST | `/skills/validate`、`/skills/reload`、`/skills/preview` | 校验草稿 / 重新扫描 / 预览目录 |
@@ -1309,7 +1380,7 @@ ReAct 循环内置看门狗（`src/watchdog/RunWatchdog.ts`），只观察不执
 
 | 方面 | 做法 |
 | --- | --- |
-| 管理入口 | 管理 API 用 Bearer Token；ChatOps 用管理员 StaffId 白名单；未设置 Token 时会在启动日志中明确告警 |
+| 管理入口 | 管理 API 支持 Admin / Viewer 双角色 RBAC、Bearer Token 与 `/api/v1/auth/session` HttpOnly Cookie 会话（禁止 `?token=` 查询参数并带登录限流）；生产未设 Token 默认拒绝启动；ChatOps 用管理员 StaffId 白名单 |
 | 凭据保护 | AppSecret、模型 API Key、MCP 请求头在接口与审计中只出现掩码，前端不可回读明文 |
 | 命令执行 | DWS 子命令白名单 + 参数校验；DWS 普通写操作在本人授权后直接执行，取消日程、覆盖文档等高危操作必须回复「确认」二次确认 |
 | 技能与插件 | 技能只来自本地受控目录；插件是纯声明包，安装前校验清单、命令白名单与密钥占位，不执行安装脚本；插件技能与 MCP 节点使用独立命名空间，不能覆盖手工配置 |
@@ -1329,7 +1400,9 @@ ReAct 循环内置看门狗（`src/watchdog/RunWatchdog.ts`），只观察不执
 | `conversations` / `messages` | 会话与消息（含推理过程、Token 用量） |
 | `conversation_summaries` | 情景摘要 |
 | `semantic_memories` | 术语与职责画像（含向量），按 `global` / `group` / `group_member` / `user` 四种作用域隔离 |
-| `glossary_terms` | 企业术语知识库：固定模板字段、注入权重、命中次数与向量 |
+| `glossary_terms` / `glossary_candidates` | 企业术语知识库与待审术语候选池 |
+| `testcase_workspaces` | 测试用例增量工作区、条目草稿与合稿修订状态 |
+| `pending_actions` / `tool_execution_ledger` | 待确认写操作参数与工具写操作幂等台账 |
 | `skills` / `skill_usage` | 技能元数据（正文仍在技能目录）与调用统计 |
 | `plugins` / `plugin_versions` | 插件当前状态、清单与可回滚版本 |
 | `projects` / `project_snapshots` / `project_sync_jobs` | 项目登记、不可变快照与同步任务 |
@@ -1345,7 +1418,6 @@ ReAct 循环内置看门狗（`src/watchdog/RunWatchdog.ts`），只观察不执
 | `user_whitelist` | 员工使用白名单与授权状态 |
 | `dws_identities` | 每员工 DWS 同意记录与 profile 绑定 |
 | `dws_write_tasks` | 等待授权后自动续跑的写任务 |
-| `pending_actions` | 待确认的写操作与缓存参数 |
 | `silent_investigations` | 静默调查审计（证据分、Token、耗时、丢弃原因） |
 | `agent_jobs` / `agent_job_events` | 后台任务队列与执行事件（含看门狗干预） |
 | `agent_tasks` / `agent_task_links` / `agent_task_subscriptions` | 任务线程、关联引用与订阅者 |
@@ -1440,8 +1512,8 @@ pnpm eval:flow -- --days=7 --cases=eval/flow/cases.json
 
 ## 已知边界
 
-- 动态配置面向单实例进程；多实例部署需要额外的配置分发与广播机制。
-- 群聊旁听缓冲位于进程内存，重启后由新消息重新积累；摘要与语义记忆不受影响。
+- 多实例部署需启用 `CLUSTER_ENABLED=true`：通过 PostgreSQL advisory lock 选主、经 `cluster_shared_state` 与 `ClusterStateSync` 同步配置与旁听/群激活状态；其中进程内指标、`ActivationDecisionLog`、Web Search/Fetch 配额与全员通知冷却按实例各自统计。
+- 群聊旁听滑动窗口与最近判定记录（`ActivationDecisionLog`）位于进程内存，重启后由新消息重新积累；群激活窗口状态（集群模式下持久化）、摘要与语义记忆不受影响。
 - 中文口令与斜杠命令都是精确匹配，不做自然语言理解；口令之外的说法会当作普通提问交给模型。
 - 真实性拦截只覆盖「伪造确认提示」「伪造定时任务/提醒结果及任务 ID」「未调用工具却声称已通知所有人」这几类可确定性识别的幻觉，不是通用的事实校验；其他类型的编造仍依赖工具证据与引用核对。
 - 群聊全员通知的授权范围是机器人管理员白名单，不解析群主/群管理员身份；冷却与配额是进程内状态，重启清零、多实例独立计数；markdown 兜底通道的全员提醒不高亮正文。

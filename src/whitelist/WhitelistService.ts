@@ -40,6 +40,8 @@ interface CacheEntry<T> {
   expiresAt: number;
 }
 
+const READ_ONLY_CACHE_LIMIT = 2_000;
+
 /**
  * 用户白名单：管理员免审；外部人员（`$:`）一律拒绝；
  * 未登记的内部员工在首次发消息时自动进入待授权列表。
@@ -57,6 +59,10 @@ export class WhitelistService implements UserWhitelistAdminPort {
   private readonly openIdCache = new Map<
     string,
     CacheEntry<{ staffId: string; name: string } | null>
+  >();
+  private readonly readOnlyOpenIdCache = new Map<
+    string,
+    CacheEntry<string | null>
   >();
   private syncing: Promise<WhitelistSyncResult> | null = null;
 
@@ -165,6 +171,60 @@ export class WhitelistService implements UserWhitelistAdminPort {
       );
     }
     return this.isStaffAllowed(resolved.staffId, resolved.name);
+  }
+
+  /** 只读解析卡片 @ 所需 staffId，不触发授权、登记或 openId 绑定 */
+  public async resolveStaffId(
+    openDingTalkId: string,
+    senderName?: string,
+    identityKind: 'staffId' | 'openId' = 'staffId',
+  ): Promise<string | null> {
+    const openId = openDingTalkId?.trim() ?? '';
+    if (!openId) return null;
+    if (identityKind === 'staffId' && isStaffUserId(openId)) return openId;
+
+    const cached = this.openIdCache.get(openId);
+    if (cached && cached.expiresAt > this.now()) {
+      return cached.value?.staffId ?? null;
+    }
+    const readOnlyCached = this.readOnlyOpenIdCache.get(openId);
+    if (readOnlyCached && readOnlyCached.expiresAt > this.now()) {
+      return readOnlyCached.value;
+    }
+    try {
+      const entry = await this.store.findByOpenId(openId);
+      if (entry) {
+        this.rememberOpenId(openId, {
+          staffId: entry.staffId,
+          name: entry.name,
+        });
+        this.rememberReadOnlyOpenId(openId, entry.staffId);
+        return entry.staffId;
+      }
+    } catch (error) {
+      this.logger?.warn(
+        { openId, error: errorText(error) },
+        'whitelist read-only staffId lookup failed',
+      );
+      return null;
+    }
+    if (!this.resolveOpenId) {
+      this.rememberReadOnlyOpenId(openId, null);
+      return null;
+    }
+    let resolved: { staffId: string; name: string } | null;
+    try {
+      resolved = await this.resolveOpenId(openId, senderName);
+    } catch (error) {
+      this.logger?.warn(
+        { openId, error: errorText(error) },
+        'whitelist read-only openId resolver failed',
+      );
+      return null;
+    }
+    const staffId = resolved?.staffId ?? null;
+    this.rememberReadOnlyOpenId(openId, staffId);
+    return staffId;
   }
 
   public async list(query: WhitelistQuery): Promise<WhitelistPage> {
@@ -307,6 +367,25 @@ export class WhitelistService implements UserWhitelistAdminPort {
       expiresAt:
         this.now() +
         (value === null ? this.negativeOpenIdTtlMs : this.cacheTtlMs),
+    });
+  }
+
+  private rememberReadOnlyOpenId(
+    openId: string,
+    staffId: string | null,
+  ): void {
+    if (
+      !this.readOnlyOpenIdCache.has(openId) &&
+      this.readOnlyOpenIdCache.size >= READ_ONLY_CACHE_LIMIT
+    ) {
+      const oldest = this.readOnlyOpenIdCache.keys().next();
+      if (!oldest.done) this.readOnlyOpenIdCache.delete(oldest.value);
+    }
+    this.readOnlyOpenIdCache.set(openId, {
+      value: staffId,
+      expiresAt:
+        this.now() +
+        (staffId === null ? this.negativeOpenIdTtlMs : this.cacheTtlMs),
     });
   }
 }

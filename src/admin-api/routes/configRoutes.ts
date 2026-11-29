@@ -1,7 +1,15 @@
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { maskSecret } from '../../config/DynamicConfigCenter.js';
-import type { DynamicConfigCenter } from '../../config/DynamicConfigCenter.js';
+import type {
+  BystanderPolicyUpdateInput,
+  DynamicConfigCenter,
+} from '../../config/DynamicConfigCenter.js';
+import type {
+  GroupActivationRegistry,
+  GroupActivationState,
+} from '../../bystander/GroupActivationRegistry.js';
+import type { ActivationDecisionLog } from '../../bystander/ActivationDecisionLog.js';
 import type {
   AdminActionType,
   AdminAuditLog,
@@ -21,6 +29,10 @@ export interface ConfigRouteDeps {
   groups: GroupDirectory;
   /** 当前已订阅旁听长连接的群；缺省时按“未订阅”展示 */
   listeningGroups?: () => Iterable<string>;
+  /** 群激活运行态查询与手动关闭端口 */
+  activationRegistry?: Pick<GroupActivationRegistry, 'getActive' | 'close'>;
+  /** 最近群激活/影子判定记录 */
+  activationDecisions?: Pick<ActivationDecisionLog, 'list'>;
   mcpStatus?: () => McpServerStatusView[];
   /** Web 控制台在线调试人设：返回真实模型回答 */
   llmTester?: (input: {
@@ -33,6 +45,51 @@ export interface ConfigRouteDeps {
     sendTestCard(staffId?: string): Promise<{ ok: boolean; error?: string }>;
   };
   now?: () => number;
+}
+
+export interface GroupActivationRuntimeView {
+  active: boolean;
+  expiresAt: number | null;
+  remainingSeconds: number;
+  replyCount: number;
+  generation: number;
+  lastAtSenderNick: string | null;
+  lastTargetNick: string | null;
+  activatedAt: number | null;
+  lastReplyAt: number | null;
+  lastTrigger: GroupActivationState['lastTrigger'] | null;
+}
+
+function formatActivationRuntime(
+  state: GroupActivationState | null,
+  nowMs: number,
+): GroupActivationRuntimeView {
+  if (!state) {
+    return {
+      active: false,
+      expiresAt: null,
+      remainingSeconds: 0,
+      replyCount: 0,
+      generation: 0,
+      lastAtSenderNick: null,
+      lastTargetNick: null,
+      activatedAt: null,
+      lastReplyAt: null,
+      lastTrigger: null,
+    };
+  }
+  return {
+    active: true,
+    expiresAt: state.expiresAt,
+    remainingSeconds: Math.max(0, Math.ceil((state.expiresAt - nowMs) / 1000)),
+    replyCount: state.replyCount,
+    generation: state.generation,
+    lastAtSenderNick: state.lastAtSenderNick ?? null,
+    lastTargetNick: state.lastTargetNick ?? null,
+    activatedAt: state.activatedAt,
+    lastReplyAt: state.lastReplyAt ?? null,
+    lastTrigger: state.lastTrigger,
+  };
 }
 
 function startOfDay(nowMs: number): number {
@@ -90,11 +147,12 @@ export function readNumber(
 ): number | undefined {
   const value = body[key];
   if (value === undefined || value === null) return undefined;
-  const parsed = typeof value === 'number' ? value : Number(value);
-  if (!Number.isFinite(parsed)) {
-    throw new HTTPException(400, { message: `字段 ${key} 必须是数字` });
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return parsed;
   }
-  return parsed;
+  throw new HTTPException(400, { message: `字段 ${key} 必须是数字` });
 }
 
 export function readStringArray(
@@ -427,6 +485,14 @@ export function createConfigRoutes(deps: ConfigRouteDeps): Hono {
       deps.groups.listGroups(),
       deps.configCenter.listGroupPolicies(),
     ]);
+    const nowMs = deps.now?.() ?? Date.now();
+    const activeStates = deps.activationRegistry
+      ? await Promise.all(
+          list.map((group) =>
+            deps.activationRegistry!.getActive(group.conversationId),
+          ),
+        )
+      : null;
     const policyMap = new Map(
       policies.map((policy) => [policy.conversationId, policy]),
     );
@@ -435,7 +501,7 @@ export function createConfigRoutes(deps: ConfigRouteDeps): Hono {
     return c.json({
       ok: true,
       defaults,
-      groups: list.map((group) => ({
+      groups: list.map((group, index) => ({
         ...group,
         // 只有真正订阅了长连接的群才会收到非 @ 消息；
         // 全局默认只决定判定阈值，不代表该群在监听
@@ -445,6 +511,14 @@ export function createConfigRoutes(deps: ConfigRouteDeps): Hono {
           conversationId: group.conversationId,
           ...defaults,
         },
+        ...(activeStates
+          ? {
+              activationRuntime: formatActivationRuntime(
+                activeStates[index] ?? null,
+                nowMs,
+              ),
+            }
+          : {}),
       })),
     });
   });
@@ -500,51 +574,172 @@ export function createConfigRoutes(deps: ConfigRouteDeps): Hono {
     });
   });
 
+  const readActivationPolicyPatch = (
+    body: Record<string, unknown>,
+  ): Partial<BystanderPolicyUpdateInput> => {
+    const activationModelRole = readString(body, 'activationModelRole');
+    if (
+      activationModelRole !== undefined &&
+      activationModelRole !== 'proactive' &&
+      activationModelRole !== 'default'
+    ) {
+      throw new HTTPException(400, {
+        message: 'activationModelRole 仅支持 proactive 或 default',
+      });
+    }
+    const patch: Record<string, unknown> = {};
+    for (const key of [
+      'activationEnabled',
+      'activationRefreshOnScheduled',
+      'activationShadowMode',
+    ] as const) {
+      const value = readBoolean(body, key);
+      if (value !== undefined) patch[key] = value;
+    }
+    for (const key of [
+      'activationTtlSeconds',
+      'activationConfidence',
+      'activationDebounceMs',
+      'activationJudgeTimeoutMs',
+      'activationMaxReplies',
+      'activationReplyWindowSeconds',
+      'activationReplyLockSeconds',
+    ] as const) {
+      const value = readNumber(body, key);
+      if (value !== undefined) patch[key] = value;
+    }
+    if (activationModelRole !== undefined) {
+      patch.activationModelRole = activationModelRole;
+    }
+    return patch as Partial<BystanderPolicyUpdateInput>;
+  };
+
+  const readGroupPolicyPatch = (
+    body: Record<string, unknown>,
+  ): BystanderPolicyUpdateInput => {
+    const bystanderEnabled = readBoolean(body, 'bystanderEnabled');
+    const proactiveReplyEnabled = readBoolean(body, 'proactiveReplyEnabled');
+    const silentInvestigationEnabled = readBoolean(
+      body,
+      'silentInvestigationEnabled',
+    );
+    const cooldownSeconds = readNumber(body, 'cooldownSeconds');
+    const slidingWindowSize = readNumber(body, 'slidingWindowSize');
+    const confidenceThreshold = readNumber(body, 'confidenceThreshold');
+    const triggerTopics = readStringArray(body, 'triggerTopics');
+    const qaModeEnabled = readBoolean(body, 'qaModeEnabled');
+    const qaModeExpiresAt = readNumber(body, 'qaModeExpiresAt');
+    const activationPatch = readActivationPolicyPatch(body);
+    return {
+      ...(bystanderEnabled !== undefined ? { bystanderEnabled } : {}),
+      ...(proactiveReplyEnabled !== undefined
+        ? { proactiveReplyEnabled }
+        : {}),
+      ...(silentInvestigationEnabled !== undefined
+        ? { silentInvestigationEnabled }
+        : {}),
+      ...(cooldownSeconds !== undefined ? { cooldownSeconds } : {}),
+      ...(slidingWindowSize !== undefined ? { slidingWindowSize } : {}),
+      ...(confidenceThreshold !== undefined ? { confidenceThreshold } : {}),
+      ...(triggerTopics !== undefined ? { triggerTopics } : {}),
+      ...(qaModeEnabled !== undefined ? { qaModeEnabled } : {}),
+      ...(qaModeExpiresAt !== undefined ? { qaModeExpiresAt } : {}),
+      ...activationPatch,
+    };
+  };
+
+  app.get('/groups/:conversationId/activation', async (c) => {
+    if (!deps.activationRegistry) {
+      throw new HTTPException(501, {
+        message: '当前实例未配置群激活状态注册表',
+      });
+    }
+    const conversationId = c.req.param('conversationId');
+    const limit = Math.min(
+      50,
+      Math.max(1, Number(c.req.query('limit') ?? 20) || 20),
+    );
+    const nowMs = deps.now?.() ?? Date.now();
+    const state = await deps.activationRegistry.getActive(conversationId);
+    return c.json({
+      ok: true,
+      conversationId,
+      runtime: formatActivationRuntime(state, nowMs),
+      recentDecisions: deps.activationDecisions
+        ? deps.activationDecisions.list(conversationId, limit)
+        : [],
+    });
+  });
+
+  app.post('/groups/:conversationId/activation/close', async (c) => {
+    if (!deps.activationRegistry) {
+      throw new HTTPException(501, {
+        message: '当前实例未配置群激活状态注册表',
+      });
+    }
+    const conversationId = c.req.param('conversationId');
+    const nowMs = deps.now?.() ?? Date.now();
+    const before = await deps.activationRegistry.getActive(conversationId);
+    await deps.activationRegistry.close(conversationId);
+    const after = await deps.activationRegistry.getActive(conversationId);
+    await recordWebAudit(
+      deps.configCenter,
+      webActor(c),
+      'UPDATE_GROUP_POLICY',
+      before
+        ? { ...before, action: 'close_activation' }
+        : { conversationId, action: 'close_activation', active: false },
+      { conversationId, action: 'close_activation', closed: Boolean(before) },
+    );
+    return c.json({
+      ok: true,
+      conversationId,
+      closed: Boolean(before),
+      runtime: formatActivationRuntime(after, nowMs),
+    });
+  });
+
+  app.put('/groups/default-policy', async (c) => {
+    const body = await readJsonBody(c);
+    let patch: BystanderPolicyUpdateInput;
+    try {
+      patch = readGroupPolicyPatch(body);
+    } catch (error) {
+      if (error instanceof HTTPException && error.status === 400) {
+        return c.json({ ok: false, error: error.message }, 400);
+      }
+      throw error;
+    }
+    const before = deps.configCenter.getSystemConfig().defaultBystanderPolicy;
+    await deps.configCenter.updateDefaultBystanderPolicy(patch, actor(c));
+    const defaults =
+      deps.configCenter.getSystemConfig().defaultBystanderPolicy;
+    await recordWebAudit(
+      deps.configCenter,
+      webActor(c),
+      'UPDATE_GROUP_POLICY',
+      { scope: 'default', ...before },
+      { scope: 'default', ...defaults },
+    );
+    return c.json({ ok: true, defaults });
+  });
+
   app.put('/groups/:conversationId/policy', async (c) => {
     const conversationId = c.req.param('conversationId');
     const body = await readJsonBody(c);
+    let patch: BystanderPolicyUpdateInput;
+    try {
+      patch = readGroupPolicyPatch(body);
+    } catch (error) {
+      if (error instanceof HTTPException && error.status === 400) {
+        return c.json({ ok: false, error: error.message }, 400);
+      }
+      throw error;
+    }
     const before = await deps.configCenter.getGroupPolicy(conversationId);
     const policy = await deps.configCenter.updateGroupPolicy(
       conversationId,
-      {
-        ...(readBoolean(body, 'bystanderEnabled') !== undefined
-          ? { bystanderEnabled: readBoolean(body, 'bystanderEnabled')! }
-          : {}),
-        ...(readBoolean(body, 'proactiveReplyEnabled') !== undefined
-          ? {
-              proactiveReplyEnabled: readBoolean(
-                body,
-                'proactiveReplyEnabled',
-              )!,
-            }
-          : {}),
-        ...(readBoolean(body, 'silentInvestigationEnabled') !== undefined
-          ? {
-              silentInvestigationEnabled: readBoolean(
-                body,
-                'silentInvestigationEnabled',
-              )!,
-            }
-          : {}),
-        ...(readNumber(body, 'cooldownSeconds') !== undefined
-          ? { cooldownSeconds: readNumber(body, 'cooldownSeconds')! }
-          : {}),
-        ...(readNumber(body, 'slidingWindowSize') !== undefined
-          ? { slidingWindowSize: readNumber(body, 'slidingWindowSize')! }
-          : {}),
-        ...(readNumber(body, 'confidenceThreshold') !== undefined
-          ? { confidenceThreshold: readNumber(body, 'confidenceThreshold')! }
-          : {}),
-        ...(readStringArray(body, 'triggerTopics') !== undefined
-          ? { triggerTopics: readStringArray(body, 'triggerTopics')! }
-          : {}),
-        ...(readBoolean(body, 'qaModeEnabled') !== undefined
-          ? { qaModeEnabled: readBoolean(body, 'qaModeEnabled')! }
-          : {}),
-        ...(readNumber(body, 'qaModeExpiresAt') !== undefined
-          ? { qaModeExpiresAt: readNumber(body, 'qaModeExpiresAt')! }
-          : {}),
-      },
+      patch,
       actor(c),
     );
     await recordWebAudit(

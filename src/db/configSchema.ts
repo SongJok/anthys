@@ -13,6 +13,7 @@ import {
 import type { Database } from './client.js';
 import { conversations } from './schema.js';
 import { bystanderPolicies } from './memorySchema.js';
+import { normalizeActivationPolicy } from '../types/bystander-and-memory.js';
 import {
   dingtalkGroupDirectory,
   toGroupDirectoryEntry,
@@ -356,6 +357,7 @@ function toGroupPolicy(
     triggerTopics: row.triggerTopics,
     qaModeEnabled: row.qaModeEnabled,
     qaModeExpiresAt: row.qaModeExpiresAt,
+    ...normalizeActivationPolicy(row),
   };
 }
 
@@ -374,6 +376,7 @@ export class DrizzleGroupPolicyStore implements GroupPolicyStore {
   }
 
   public async upsertPolicy(policy: GroupBystanderPolicy): Promise<void> {
+    const activation = normalizeActivationPolicy(policy);
     await this.db
       .insert(bystanderPolicies)
       .values({
@@ -387,6 +390,7 @@ export class DrizzleGroupPolicyStore implements GroupPolicyStore {
         triggerTopics: policy.triggerTopics,
         qaModeEnabled: policy.qaModeEnabled ?? false,
         qaModeExpiresAt: policy.qaModeExpiresAt ?? 0,
+        ...activation,
       })
       .onConflictDoUpdate({
         target: bystanderPolicies.conversationId,
@@ -400,6 +404,7 @@ export class DrizzleGroupPolicyStore implements GroupPolicyStore {
           triggerTopics: policy.triggerTopics,
           qaModeEnabled: policy.qaModeEnabled ?? false,
           qaModeExpiresAt: policy.qaModeExpiresAt ?? 0,
+          ...activation,
           updatedAt: new Date(),
         },
       });

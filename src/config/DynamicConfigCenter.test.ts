@@ -11,6 +11,7 @@ import type {
   GroupPolicyStore,
 } from '../db/configSchema.js';
 import type { GroupBystanderPolicy } from '../types/bystander-and-memory.js';
+import { normalizeActivationPolicy } from '../types/bystander-and-memory.js';
 
 class MemoryConfigStore implements ConfigStore {
   public readonly writes: Array<{ key: ConfigSectionKey; value: unknown }> = [];
@@ -126,6 +127,7 @@ function fakeDefaults(
       confidenceThreshold: Number(env.BYSTANDER_CONFIDENCE_THRESHOLD),
       triggerTopics: env.BYSTANDER_TRIGGER_TOPICS.split(','),
       debounceMs: 8_000,
+      ...normalizeActivationPolicy({}),
     }),
     getWebSearchConfig: () => ({
       enabled: true,
@@ -453,23 +455,56 @@ describe('DynamicConfigCenter', () => {
 
     const updated = await center.updateGroupPolicy(
       'cid-dev',
-      { cooldownSeconds: 600, proactiveReplyEnabled: false },
+      {
+        cooldownSeconds: 600,
+        proactiveReplyEnabled: false,
+        activationEnabled: true,
+        activationTtlSeconds: 420,
+        activationConfidence: 0.76,
+        activationModelRole: 'default',
+        activationShadowMode: true,
+      },
       'admin-001',
     );
     expect(updated.cooldownSeconds).toBe(600);
     expect(updated.proactiveReplyEnabled).toBe(false);
+    expect(updated).toMatchObject({
+      activationEnabled: true,
+      activationTtlSeconds: 420,
+      activationConfidence: 0.76,
+      activationModelRole: 'default',
+      activationShadowMode: true,
+    });
     expect(await groups.getPolicy('cid-dev')).toEqual(updated);
     expect(changes).toEqual([
       { scope: 'groupPolicy', conversationId: 'cid-dev' },
     ]);
+
+    await center.updateGroupPolicy(
+      'cid-dev',
+      { qaModeEnabled: true, qaModeExpiresAt: Date.now() + 3_600_000 },
+      'admin-001',
+    );
+    await center.updateDefaultBystanderPolicy(
+      { activationEnabled: true },
+      'admin-001',
+    );
 
     const muted = await center.emergencyMute(undefined, 'admin-001');
     expect(muted).toEqual(['cid-dev']);
     expect((await center.getGroupPolicy('cid-dev')).bystanderEnabled).toBe(
       false,
     );
+    expect((await center.getGroupPolicy('cid-dev')).activationEnabled).toBe(
+      false,
+    );
+    expect((await center.getGroupPolicy('cid-dev')).qaModeEnabled).toBe(false);
+    expect((await center.getGroupPolicy('cid-dev')).qaModeExpiresAt).toBe(0);
     expect(
       center.getSystemConfig().defaultBystanderPolicy.bystanderEnabled,
+    ).toBe(false);
+    expect(
+      center.getSystemConfig().defaultBystanderPolicy.activationEnabled,
     ).toBe(false);
   });
 

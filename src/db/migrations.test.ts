@@ -49,6 +49,22 @@ describe('版本化迁移完整性', () => {
     expect(migration).toContain('ON DELETE cascade');
   });
 
+  it('0009 为群旁听策略补齐默认关闭的激活字段', () => {
+    const migration = migrationSql('0009_group_activation_policy');
+    expect(migration).toContain('ALTER TABLE "bystander_policies"');
+    expect(migration).toContain('"activation_enabled" boolean DEFAULT false NOT NULL');
+    expect(migration).toContain('"activation_ttl_seconds" integer DEFAULT 300 NOT NULL');
+    expect(migration).toContain('"activation_confidence" real DEFAULT 0.7 NOT NULL');
+    expect(migration).toContain('"activation_debounce_ms" integer DEFAULT 1500 NOT NULL');
+    expect(migration).toContain('"activation_judge_timeout_ms" integer DEFAULT 4000 NOT NULL');
+    expect(migration).toContain('"activation_model_role" varchar(16) DEFAULT \'proactive\' NOT NULL');
+    expect(migration).toContain('"activation_max_replies" integer DEFAULT 0 NOT NULL');
+    expect(migration).toContain('"activation_reply_window_seconds" integer DEFAULT 600 NOT NULL');
+    expect(migration).toContain('"activation_reply_lock_seconds" integer DEFAULT 180 NOT NULL');
+    expect(migration).toContain('"activation_refresh_on_scheduled" boolean DEFAULT false NOT NULL');
+    expect(migration).toContain('"activation_shadow_mode" boolean DEFAULT false NOT NULL');
+  });
+
   it('0000 基线前置 vector / pg_trgm 扩展，保证空库可直接 migrate', () => {
     const baseline = migrationSql(journal.entries[0]!.tag);
     const firstStatements = baseline.split('--> statement-breakpoint').slice(0, 2);

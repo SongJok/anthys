@@ -13,6 +13,7 @@ import {
   DEFAULT_CONFIDENCE_THRESHOLD,
   DEFAULT_SLIDING_WINDOW_SIZE,
   DEFAULT_TRIGGER_TOPICS,
+  normalizeActivationPolicy,
 } from '../types/bystander-and-memory.js';
 import { resolveEnvValue } from './envPlaceholder.js';
 import type {
@@ -335,6 +336,7 @@ export class EnvConfigProvider implements IConfigProvider {
       .split(',')
       .map((topic) => topic.trim())
       .filter(Boolean);
+    const activationModelRole = this.env.GROUP_ACTIVATION_MODEL_ROLE?.trim();
     return {
       bystanderEnabled: parseBoolean(this.env.BYSTANDER_ENABLED, true),
       proactiveReplyEnabled: parseBoolean(
@@ -374,6 +376,50 @@ export class EnvConfigProvider implements IConfigProvider {
         0,
         parseNumber(this.env.BYSTANDER_DEBOUNCE_MS, 8_000),
       ),
+      ...normalizeActivationPolicy({
+        activationEnabled: parseBoolean(
+          this.env.GROUP_ACTIVATION_ENABLED,
+          false,
+        ),
+        activationTtlSeconds: parseNumber(
+          this.env.GROUP_ACTIVATION_TTL_SECONDS,
+          300,
+        ),
+        activationConfidence: parseNumber(
+          this.env.GROUP_ACTIVATION_CONFIDENCE,
+          0.7,
+        ),
+        activationDebounceMs: parseNumber(
+          this.env.GROUP_ACTIVATION_DEBOUNCE_MS,
+          1_500,
+        ),
+        activationJudgeTimeoutMs: parseNumber(
+          this.env.GROUP_ACTIVATION_JUDGE_TIMEOUT_MS,
+          4_000,
+        ),
+        activationModelRole:
+          activationModelRole === 'default' ? 'default' : 'proactive',
+        activationMaxReplies: parseNumber(
+          this.env.GROUP_ACTIVATION_MAX_REPLIES,
+          0,
+        ),
+        activationReplyWindowSeconds: parseNumber(
+          this.env.GROUP_ACTIVATION_REPLY_WINDOW_SECONDS,
+          600,
+        ),
+        activationReplyLockSeconds: parseNumber(
+          this.env.GROUP_ACTIVATION_REPLY_LOCK_SECONDS,
+          180,
+        ),
+        activationRefreshOnScheduled: parseBoolean(
+          this.env.GROUP_ACTIVATION_REFRESH_ON_SCHEDULED,
+          false,
+        ),
+        activationShadowMode: parseBoolean(
+          this.env.GROUP_ACTIVATION_SHADOW_MODE,
+          false,
+        ),
+      }),
     };
   }
 

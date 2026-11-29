@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { mergeKnownGroups } from './configSchema.js';
+import {
+  DrizzleGroupPolicyStore,
+  mergeKnownGroups,
+} from './configSchema.js';
+import { DrizzleMemoryStore } from './memorySchema.js';
 import type { GroupBystanderPolicy } from '../types/admin-and-console.js';
 
 function policy(
@@ -126,5 +130,114 @@ describe('mergeKnownGroups', () => {
         botCount: 1,
       },
     ]);
+  });
+});
+
+function mockPolicyDb(selectRows: Array<Record<string, unknown>>) {
+  const writes: Array<{
+    values: Record<string, unknown>;
+    set: Record<string, unknown>;
+  }> = [];
+  const db = {
+    select: () => ({
+      from: () =>
+        Object.assign(Promise.resolve(selectRows), {
+          where: () => ({
+            limit: async () => selectRows,
+          }),
+        }),
+    }),
+    insert: () => ({
+      values: (values: Record<string, unknown>) => ({
+        onConflictDoUpdate: async (conflict: {
+          set: Record<string, unknown>;
+        }) => {
+          writes.push({ values, set: conflict.set });
+        },
+      }),
+    }),
+  };
+  return { db, writes };
+}
+
+describe('Drizzle 群策略 11 个群激活列持久化与读取', () => {
+  const fullPolicy: GroupBystanderPolicy = {
+    conversationId: 'cid-act',
+    bystanderEnabled: true,
+    proactiveReplyEnabled: true,
+    silentInvestigationEnabled: false,
+    slidingWindowSize: 25,
+    cooldownSeconds: 120,
+    confidenceThreshold: 0.8,
+    triggerTopics: ['发布', '告警'],
+    qaModeEnabled: false,
+    qaModeExpiresAt: 0,
+    activationEnabled: true,
+    activationTtlSeconds: 420,
+    activationConfidence: 0.78,
+    activationDebounceMs: 2_200,
+    activationJudgeTimeoutMs: 4_500,
+    activationModelRole: 'default',
+    activationMaxReplies: 4,
+    activationReplyWindowSeconds: 900,
+    activationReplyLockSeconds: 240,
+    activationRefreshOnScheduled: true,
+    activationShadowMode: true,
+  };
+
+  it('DrizzleGroupPolicyStore 完整读写全部 11 个群激活字段', async () => {
+    const { db, writes } = mockPolicyDb([
+      { ...fullPolicy, updatedAt: new Date(0) },
+    ]);
+    const store = new DrizzleGroupPolicyStore(db as never);
+
+    await store.upsertPolicy(fullPolicy);
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.values).toMatchObject(fullPolicy);
+    expect(writes[0]?.set).toMatchObject({
+      activationEnabled: true,
+      activationTtlSeconds: 420,
+      activationConfidence: 0.78,
+      activationDebounceMs: 2_200,
+      activationJudgeTimeoutMs: 4_500,
+      activationModelRole: 'default',
+      activationMaxReplies: 4,
+      activationReplyWindowSeconds: 900,
+      activationReplyLockSeconds: 240,
+      activationRefreshOnScheduled: true,
+      activationShadowMode: true,
+    });
+
+    const single = await store.getPolicy('cid-act');
+    expect(single).toEqual(fullPolicy);
+    const all = await store.listPolicies();
+    expect(all).toEqual([fullPolicy]);
+  });
+
+  it('DrizzleMemoryStore 完整读写全部 11 个群激活字段', async () => {
+    const { db, writes } = mockPolicyDb([
+      { ...fullPolicy, updatedAt: new Date(0) },
+    ]);
+    const store = new DrizzleMemoryStore(db as never);
+
+    await store.upsertPolicy(fullPolicy);
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.values).toMatchObject(fullPolicy);
+    expect(writes[0]?.set).toMatchObject({
+      activationEnabled: true,
+      activationTtlSeconds: 420,
+      activationConfidence: 0.78,
+      activationDebounceMs: 2_200,
+      activationJudgeTimeoutMs: 4_500,
+      activationModelRole: 'default',
+      activationMaxReplies: 4,
+      activationReplyWindowSeconds: 900,
+      activationReplyLockSeconds: 240,
+      activationRefreshOnScheduled: true,
+      activationShadowMode: true,
+    });
+
+    const single = await store.getPolicy('cid-act');
+    expect(single).toEqual(fullPolicy);
   });
 });

@@ -522,16 +522,19 @@ export class AgentHarness {
     const { repository, assembler, engine, policy } = this.options;
     const { persona, personKey } = await this.resolveTurnContext(message);
     const policyConfig = await this.loadBystanderPolicy(message.conversationId);
+    const confidenceThreshold = handle.decision.activation
+      ? (policyConfig?.activationConfidence ?? 0.7)
+      : policyConfig?.confidenceThreshold;
     if (
-      policyConfig &&
-      handle.decision.confidence < policyConfig.confidenceThreshold
+      confidenceThreshold !== undefined &&
+      handle.decision.confidence < confidenceThreshold
     ) {
       await this.options.usageGuard?.release?.(quota.reservation);
       this.options.logger?.info(
         {
           conversationId: message.conversationId,
           confidence: handle.decision.confidence,
-          threshold: policyConfig.confidenceThreshold,
+          threshold: confidenceThreshold,
         },
         'proactive reply rejected by harness threshold',
       );
@@ -559,11 +562,14 @@ export class AgentHarness {
       personKey,
       personaSystemPrompt: buildSystemPrompt(persona),
       audience: 'group',
+      excludeMessageId: message.messageId,
     });
     const testcaseWorkspace = await this.loadTestcaseWorkspace(message);
     const qaModeActive =
       policyConfig !== undefined &&
       isQaModeActive(policyConfig, this.now());
+    const activationDirected =
+      handle.decision.activation === true && !qaModeActive;
 
     let messages: ReturnType<typeof assembler.build>;
     if (qaModeActive) {
@@ -584,6 +590,36 @@ export class AgentHarness {
         now: this.now,
         memoryContext,
         ...(qaExtraPrompt ? { extraSystemPrompt: qaExtraPrompt } : {}),
+        groupChat: true,
+        userSpeaker: message.senderNick,
+      });
+    } else if (activationDirected) {
+      const activationExtraPrompt = await this.buildExtraSystemPrompt(
+        message,
+        message.text.trim(),
+        false,
+        personKey,
+        testcaseWorkspace,
+      );
+      messages = assembler.build({
+        persona,
+        history,
+        windowMessages: this.historyWindow(message.conversationType),
+        conversationKey: conversation.id,
+        userText: message.text.trim(),
+        now: this.now,
+        memoryContext,
+        ...(activationExtraPrompt
+          ? {
+              extraSystemPrompt: [
+                '群成员正在激活窗口内直接与你对话，请像延续当前问答一样自然回复。',
+                activationExtraPrompt,
+              ].join('\n'),
+            }
+          : {
+              extraSystemPrompt:
+                '群成员正在激活窗口内直接与你对话，请像延续当前问答一样自然回复。',
+            }),
         groupChat: true,
         userSpeaker: message.senderNick,
       });
@@ -629,6 +665,7 @@ export class AgentHarness {
         proactive: true,
         triggerReason: handle.decision.triggerReason,
         confidence: handle.decision.confidence,
+        ...(handle.decision.activation ? { activation: true } : {}),
       },
     });
 
@@ -654,6 +691,7 @@ export class AgentHarness {
         now: this.now,
         proactive: true,
         ...(qaModeActive ? { qaMode: true } : {}),
+        ...(activationDirected ? { activation: true } : {}),
         ...(testcaseWorkspaceBinding.current
           ? { workspaceId: testcaseWorkspaceBinding.current.workspaceId }
           : {}),
@@ -677,6 +715,7 @@ export class AgentHarness {
         steps: result.usage.steps,
         durationMs: result.usage.durationMs,
         ...(result.model ? { model: result.model } : {}),
+        ...(handle.decision.activation ? { activation: true } : {}),
       },
     });
 

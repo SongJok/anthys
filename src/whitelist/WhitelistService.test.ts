@@ -225,6 +225,10 @@ function service(
       openId: string,
       name?: string,
     ) => Promise<{ staffId: string; name: string } | null>;
+    logger?: {
+      info(obj: Record<string, unknown>, msg: string): void;
+      warn(obj: Record<string, unknown>, msg: string): void;
+    };
   } = {},
 ): WhitelistService {
   const admins = new Set(options.admins ?? ['admin-1']);
@@ -233,6 +237,7 @@ function service(
     configCenter: { isAdmin: (staffId) => admins.has(staffId) },
     directorySources: options.sources ?? [],
     ...(options.resolveOpenId ? { resolveOpenId: options.resolveOpenId } : {}),
+    ...(options.logger ? { logger: options.logger } : {}),
     now: () => NOW,
   });
 }
@@ -477,5 +482,86 @@ describe('WhitelistService', () => {
     expect(result.scanned).toBe(4);
     expect(result.warnings.join()).toContain('权限范围不足');
     expect(store.rows.get('s4')?.status).toBe('approved');
+  });
+
+  it('resolveStaffId 对 DWS openId 走缓存解析，不把 openId 当 staffId 返回', async () => {
+    const store = new MemoryStore();
+    store.seed('staff-1', 'approved', '张三');
+    const resolveOpenId = vi.fn(async () => ({
+      staffId: 'staff-1',
+      name: '张三',
+    }));
+    const whitelist = service(store, { resolveOpenId });
+    const openId = 'Dy5dflTlbmfSiPALBjB9ZumnAkn52BFAeg';
+
+    await expect(whitelist.isOpenIdAllowed(openId, '张三')).resolves.toBe(true);
+    await expect(
+      whitelist.resolveStaffId(openId, '张三', 'openId'),
+    ).resolves.toBe('staff-1');
+    expect(resolveOpenId).toHaveBeenCalledTimes(1);
+  });
+
+  it('resolveStaffId 默认身份仍短路真实 staffId，不触发 openId 解析', async () => {
+    const store = new MemoryStore();
+    const resolveOpenId = vi.fn(async () => null);
+    const whitelist = service(store, { resolveOpenId });
+
+    await expect(whitelist.resolveStaffId('staff-1')).resolves.toBe('staff-1');
+    expect(resolveOpenId).not.toHaveBeenCalled();
+  });
+
+  it('resolveStaffId 对无法解析的 openId 返回 null 且负缓存只读查询', async () => {
+    const store = new MemoryStore();
+    const resolveOpenId = vi.fn(async () => null);
+    const whitelist = service(store, { resolveOpenId });
+    const openId = 'Dy5dflTlbmfSiPALBjB9ZumnAkn52BFAeg';
+
+    await expect(
+      whitelist.resolveStaffId(openId, '陌生人', 'openId'),
+    ).resolves.toBeNull();
+    await expect(
+      whitelist.resolveStaffId(openId, '陌生人', 'openId'),
+    ).resolves.toBeNull();
+    expect(resolveOpenId).toHaveBeenCalledTimes(1);
+  });
+
+  it('resolveStaffId 在 resolveOpenId 抛错时返回 null 不抛错，且不负缓存瞬态失败', async () => {
+    const store = new MemoryStore();
+    const warn = vi.fn();
+    let calls = 0;
+    const resolveOpenId = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) throw new Error('dws timeout');
+      return { staffId: 'staff-2', name: '李四' };
+    });
+    const whitelist = service(store, { resolveOpenId, logger: { info: vi.fn(), warn } });
+    const openId = 'Dy5dflTlbmfSiPALBjB9ZumnAkn52BFAeg';
+
+    await expect(
+      whitelist.resolveStaffId(openId, '李四', 'openId'),
+    ).resolves.toBeNull();
+    expect(warn).toHaveBeenCalled();
+    await expect(
+      whitelist.resolveStaffId(openId, '李四', 'openId'),
+    ).resolves.toBe('staff-2');
+  });
+
+  it('resolveStaffId 解析未绑定的 openId 后，不影响后续 isOpenIdAllowed 落库绑定', async () => {
+    const store = new MemoryStore();
+    store.seed('staff-1', 'approved', '张三');
+    const resolveOpenId = vi.fn(async () => ({
+      staffId: 'staff-1',
+      name: '张三',
+    }));
+    const whitelist = service(store, { resolveOpenId });
+    const openId = 'Dy5dflTlbmfSiPALBjB9ZumnAkn52BFAeg';
+
+    await expect(
+      whitelist.resolveStaffId(openId, '张三', 'openId'),
+    ).resolves.toBe('staff-1');
+    expect(store.rows.get('staff-1')?.openDingTalkId).toBeNull();
+
+    await expect(whitelist.isOpenIdAllowed(openId, '张三')).resolves.toBe(true);
+    expect(store.rows.get('staff-1')?.openDingTalkId).toBe(openId);
   });
 });

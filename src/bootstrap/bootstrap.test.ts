@@ -430,4 +430,134 @@ describe('setupBackgroundSchedulers', () => {
       await ctx.jobRunner.stop();
     }
   });
+
+  it('群定时任务投递在 activationRefreshOnScheduled 开启时使用 touch 续期且不消耗激活预算', async () => {
+    const jobStore = new InMemoryJobStore();
+    const scheduledTask: ScheduledTask = {
+      id: 'sched-act-1',
+      conversationId: 'cid-group-act',
+      conversationType: '2',
+      kind: 'prompt',
+      title: '巡检播报',
+      prompt: '汇总告警',
+      intervalSeconds: 3600,
+      cron: null,
+      enabled: true,
+      lastRunAt: null,
+      nextRunAt: new Date(Date.now() + 60_000).toISOString(),
+      createdBy: 'staff-001',
+      createdAt: new Date(0).toISOString(),
+      updatedAt: new Date(0).toISOString(),
+    };
+    const scheduledStore = {
+      list: async () => [scheduledTask],
+      listDue: async () => [],
+      create: async () => scheduledTask,
+      update: async () => scheduledTask,
+      remove: async () => true,
+      markRun: vi.fn(async () => {}),
+    } as unknown as DrizzleScheduledTaskStore;
+    const touch = vi.fn(async () => true);
+    const captureGeneration = vi.fn(async () => 3);
+    let refreshOnScheduled = true;
+
+    const prevInterval = process.env.JOB_RUNNER_INTERVAL_SECONDS;
+    process.env.JOB_RUNNER_INTERVAL_SECONDS = '1';
+    try {
+      const ctx = setupBackgroundSchedulers({
+        configCenter: {
+          isAdmin: () => true,
+          recordAudit: async () => {},
+        } as unknown as DynamicConfigCenter,
+        jobStore,
+        taskStore: new InMemoryTaskStore(),
+        scheduledStore,
+        harness: {
+          runJob: vi.fn(async () => ({
+            answer: '定时巡检完成',
+            reasoning: '',
+            usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2, steps: 1, durationMs: 1 },
+          })),
+        } as unknown as AgentHarness,
+        taskMemory: null,
+        personalAssistant: {} as unknown as PersonalAssistantService,
+        groupWorkspace: {} as unknown as GroupWorkspaceService,
+        adminTextSender: {
+          send: vi.fn(async () => ({ ok: true, failed: [] })),
+        } as unknown as DingTalkAdminTextSender,
+        metrics: new MetricsRegistry(),
+        harnessLogger: silentLogger,
+        resolveEmployeeDisplayName: async () => '张三',
+        createStreamer: vi.fn(
+          () =>
+            ({
+              start: vi.fn(async () => {}),
+              handle: vi.fn(),
+              finish: vi.fn(async () => {}),
+              isAvailable: true,
+            }) as unknown as CardStreamer,
+        ),
+        clusterEnabled: false,
+        isLeader: () => true,
+        isProjectSyncRunning: () => false,
+        isBystanderListenRunning: () => false,
+        activationRegistry: { captureGeneration, touch },
+        policyProvider: {
+          getPolicy: async () => ({
+            conversationId: 'cid-group-act',
+            bystanderEnabled: true,
+            proactiveReplyEnabled: true,
+            silentInvestigationEnabled: false,
+            slidingWindowSize: 20,
+            cooldownSeconds: 180,
+            confidenceThreshold: 0.82,
+            triggerTopics: [],
+            activationEnabled: true,
+            activationTtlSeconds: 120,
+            activationReplyWindowSeconds: 600,
+            activationRefreshOnScheduled: refreshOnScheduled,
+          }),
+        },
+      });
+
+      await ctx.scheduledApi.runNow(scheduledTask.id);
+      ctx.jobRunner.start();
+      try {
+        await vi.waitFor(
+          () => {
+            expect(touch).toHaveBeenCalledTimes(1);
+          },
+          { timeout: 3_000 },
+        );
+        expect(touch).toHaveBeenCalledWith(
+          'cid-group-act',
+          {
+            source: 'reply',
+            replySnippet: '定时巡检完成',
+            expectedGeneration: 3,
+          },
+          120,
+          600,
+        );
+
+        refreshOnScheduled = false;
+        await ctx.scheduledApi.runNow(scheduledTask.id);
+        await vi.waitFor(
+          () => {
+            expect(captureGeneration).toHaveBeenCalledTimes(2);
+          },
+          { timeout: 3_000 },
+        );
+        expect(touch).toHaveBeenCalledTimes(1);
+      } finally {
+        await ctx.jobRunner.stop();
+      }
+    } finally {
+      if (prevInterval === undefined) {
+        delete process.env.JOB_RUNNER_INTERVAL_SECONDS;
+      } else {
+        process.env.JOB_RUNNER_INTERVAL_SECONDS = prevInterval;
+      }
+    }
+  });
 });

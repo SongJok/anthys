@@ -15,6 +15,12 @@ export interface SqlQueryable {
 export interface SharedStateStore {
   /** 原子领取一个 key；已存在且未过期时返回 false（用于跨实例消息去重） */
   claim(key: string, ttlSeconds: number): Promise<boolean>;
+  /** 原子领取 key 并写入初始值，避免先 claim 再 setJson 的换主竞态 */
+  claimJson?(
+    key: string,
+    value: unknown,
+    ttlSeconds: number,
+  ): Promise<boolean>;
   getJson<T>(key: string): Promise<T | null>;
   setJson(key: string, value: unknown, ttlSeconds?: number): Promise<void>;
   delete(key: string): Promise<void>;
@@ -26,6 +32,19 @@ export interface SharedStateStore {
   ): Promise<number>;
   /** 原子读取并删除未过期的值（用于跨实例一次性票据消费） */
   takeJson?<T>(key: string): Promise<T | null>;
+  /** 仅删除持有指定 owner 的未过期领取票据，避免旧实例误释放新锁 */
+  releaseClaim?(key: string, owner: string): Promise<void>;
+  /** 仅续期持有指定 owner 的未过期锁，过期或换主后返回 false */
+  renewClaim?(key: string, owner: string, ttlSeconds: number): Promise<boolean>;
+  /** 仅更新持有指定 owner 的未过期锁，用于把投递标记与锁 owner 原子绑定 */
+  updateClaimJson?(
+    key: string,
+    owner: string,
+    value: unknown,
+    ttlSeconds: number,
+  ): Promise<boolean>;
+  /** 物理删除已过期行，返回删除数量；用于周期清理避免表膨胀 */
+  deleteExpired?(): Promise<number>;
 }
 
 const TABLE = 'cluster_shared_state';
@@ -49,6 +68,26 @@ export class PgSharedStateStore implements SharedStateStore {
             OR ${TABLE}.expires_at <= now()
        RETURNING key`,
       [key, ttlSeconds],
+    );
+    return result.rows.length > 0;
+  }
+
+  public async claimJson(
+    key: string,
+    value: unknown,
+    ttlSeconds: number,
+  ): Promise<boolean> {
+    const result = await this.db.query<{ key: string }>(
+      `INSERT INTO ${TABLE} (key, value, expires_at)
+       VALUES ($1, $2::jsonb, now() + ($3::numeric * interval '1 second'))
+       ON CONFLICT (key) DO UPDATE
+         SET value = EXCLUDED.value,
+             expires_at = EXCLUDED.expires_at,
+             updated_at = now()
+         WHERE ${TABLE}.expires_at IS NULL
+            OR ${TABLE}.expires_at <= now()
+       RETURNING key`,
+      [key, value, ttlSeconds],
     );
     return result.rows.length > 0;
   }
@@ -122,6 +161,26 @@ export class PgSharedStateStore implements SharedStateStore {
     return Number(result.rows[0]?.count ?? step);
   }
 
+  public async updateClaimJson(
+    key: string,
+    owner: string,
+    value: unknown,
+    ttlSeconds: number,
+  ): Promise<boolean> {
+    const result = await this.db.query<{ key: string }>(
+      `UPDATE ${TABLE}
+       SET value = $3::jsonb,
+           expires_at = now() + ($4::numeric * interval '1 second'),
+           updated_at = now()
+       WHERE key = $1
+         AND value->>'owner' = $2
+         AND (expires_at IS NULL OR expires_at > now())
+       RETURNING key`,
+      [key, owner, value, ttlSeconds],
+    );
+    return result.rows.length > 0;
+  }
+
   public async takeJson<T>(key: string): Promise<T | null> {
     const result = await this.db.query<{ value: T }>(
       `DELETE FROM ${TABLE}
@@ -131,6 +190,42 @@ export class PgSharedStateStore implements SharedStateStore {
       [key],
     );
     return result.rows[0]?.value ?? null;
+  }
+
+  public async releaseClaim(key: string, owner: string): Promise<void> {
+    await this.db.query(
+      `DELETE FROM ${TABLE}
+       WHERE key = $1
+         AND value->>'owner' = $2
+         AND (expires_at IS NULL OR expires_at > now())`,
+      [key, owner],
+    );
+  }
+
+  public async renewClaim(
+    key: string,
+    owner: string,
+    ttlSeconds: number,
+  ): Promise<boolean> {
+    const result = await this.db.query<{ key: string }>(
+      `UPDATE ${TABLE}
+       SET expires_at = now() + ($3::numeric * interval '1 second'),
+           updated_at = now()
+       WHERE key = $1
+         AND value->>'owner' = $2
+         AND (expires_at IS NULL OR expires_at > now())
+       RETURNING key`,
+      [key, owner, ttlSeconds],
+    );
+    return result.rows.length > 0;
+  }
+
+  public async deleteExpired(): Promise<number> {
+    const result = await this.db.query(
+      `DELETE FROM ${TABLE}
+       WHERE expires_at IS NOT NULL AND expires_at <= now()`,
+    );
+    return result.rowCount ?? 0;
   }
 }
 
@@ -148,7 +243,20 @@ export class MemorySharedStateStore implements SharedStateStore {
     if (current) return false;
     this.entries.set(key, {
       value: {},
-      expiresAt: this.now() + ttlSeconds * 1000,
+      expiresAt: this.now() + Math.max(1, Math.trunc(ttlSeconds)) * 1000,
+    });
+    return true;
+  }
+
+  public async claimJson(
+    key: string,
+    value: unknown,
+    ttlSeconds: number,
+  ): Promise<boolean> {
+    if (this.read(key)) return false;
+    this.entries.set(key, {
+      value,
+      expiresAt: this.now() + Math.max(1, Math.trunc(ttlSeconds)) * 1_000,
     });
     return true;
   }
@@ -164,7 +272,8 @@ export class MemorySharedStateStore implements SharedStateStore {
   ): Promise<void> {
     this.entries.set(key, {
       value,
-      expiresAt: ttlSeconds ? this.now() + ttlSeconds * 1000 : null,
+      expiresAt:
+        ttlSeconds != null ? this.now() + ttlSeconds * 1000 : null,
     });
   }
 
@@ -200,6 +309,53 @@ export class MemorySharedStateStore implements SharedStateStore {
     if (!entry) return null;
     this.entries.delete(key);
     return entry.value as T;
+  }
+
+  public async releaseClaim(key: string, owner: string): Promise<void> {
+    const entry = this.read(key);
+    if (!entry) return;
+    const value = entry.value as { owner?: unknown } | null;
+    if (value?.owner === owner) this.entries.delete(key);
+  }
+
+  public async renewClaim(
+    key: string,
+    owner: string,
+    ttlSeconds: number,
+  ): Promise<boolean> {
+    const entry = this.read(key);
+    if (!entry) return false;
+    const value = entry.value as { owner?: unknown } | null;
+    if (value?.owner !== owner) return false;
+    entry.expiresAt = this.now() + Math.max(1, Math.trunc(ttlSeconds)) * 1_000;
+    return true;
+  }
+
+  public async updateClaimJson(
+    key: string,
+    owner: string,
+    value: unknown,
+    ttlSeconds: number,
+  ): Promise<boolean> {
+    const entry = this.read(key);
+    if (!entry) return false;
+    const current = entry.value as { owner?: unknown } | null;
+    if (current?.owner !== owner) return false;
+    entry.value = value;
+    entry.expiresAt = this.now() + Math.max(1, Math.trunc(ttlSeconds)) * 1_000;
+    return true;
+  }
+
+  public async deleteExpired(): Promise<number> {
+    const now = this.now();
+    let removed = 0;
+    for (const [key, entry] of this.entries) {
+      if (entry.expiresAt !== null && entry.expiresAt <= now) {
+        this.entries.delete(key);
+        removed += 1;
+      }
+    }
+    return removed;
   }
 
   private read(

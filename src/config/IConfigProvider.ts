@@ -4,6 +4,9 @@ import type {
   ModelConfigSource,
   ModelProfiles,
 } from '../types/core.js';
+import type {
+  ActivationPolicyConfig as GroupActivationPolicyConfig,
+} from '../types/bystander-and-memory.js';
 import type { UsagePolicy } from '../types/admin-and-console.js';
 import type { ExtensionsConfig } from '../types/skills-plugins-projects.js';
 
@@ -28,7 +31,7 @@ export interface MemoryConfig {
 }
 
 /** 群聊旁听与主动回复的全局默认值，可被数据库策略覆盖 */
-export interface BystanderConfig {
+export interface BystanderConfig extends GroupActivationPolicyConfig {
   bystanderEnabled: boolean;
   proactiveReplyEnabled: boolean;
   /** 允许对 SILENT 消息做只读后台调查，证据足够才可能浮出回复 */

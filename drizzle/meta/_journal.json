@@ -64,6 +64,13 @@
       "when": 1795837142021,
       "tag": "0008_solid_sauron",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1795866822855,
+      "tag": "0009_group_activation_policy",
+      "breakpoints": true
     }
   ]
 }

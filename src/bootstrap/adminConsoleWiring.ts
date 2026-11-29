@@ -260,6 +260,8 @@ export function startConfiguredAdminServer(
     traces: traceStore,
     groups: groupDirectory,
     listeningGroups: getAllowedListenConversations,
+    activationRegistry: memory.activationRegistry,
+    activationDecisions: memory.activationDecisionLog,
     glossary: tools.glossary,
     glossaryCandidates: tools.glossaryCandidates,
     skills: extensions.skillAdminPort,

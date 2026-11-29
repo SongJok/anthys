@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import type { CardLogger } from '../dingtalk/CardStreamer.js';
+import type { CardLogger, CardStreamer } from '../dingtalk/CardStreamer.js';
 import { webhookMention } from '../dingtalk/Mentions.js';
 import { sendTextFallback } from '../dingtalk/TextFallback.js';
 import type {
@@ -137,14 +137,14 @@ export async function sendSessionWebhook(
   text: string,
   logger: CardLogger,
   options: { mention?: boolean; isAtAll?: boolean } = {},
-): Promise<void> {
+): Promise<boolean> {
   const webhook = message.rawPayload.sessionWebhook;
   if (typeof webhook !== 'string' || !webhook) {
     logger.warn(
       { messageId: message.messageId },
       'no sessionWebhook available for text fallback',
     );
-    return;
+    return false;
   }
   const at = options.mention
     ? webhookMention(message)
@@ -161,7 +161,7 @@ export async function sendSessionWebhook(
       { messageId: message.messageId, chunks: result.chunks },
       'text fallback delivered',
     );
-    return;
+    return true;
   }
   logger.warn(
     {
@@ -171,4 +171,30 @@ export async function sendSessionWebhook(
     },
     'text fallback partially failed',
   );
+  return false;
+}
+
+export async function surfaceSilentInvestigation(
+  message: InboundMessage,
+  text: string,
+  logger: CardLogger,
+  createStreamer: (
+    message: InboundMessage,
+  ) => Pick<CardStreamer, 'start' | 'handle' | 'finish' | 'isAvailable'>,
+): Promise<void> {
+  const webhook = message.rawPayload.sessionWebhook;
+  if (typeof webhook === 'string' && webhook) {
+    const delivered = await sendSessionWebhook(message, text, logger, {
+      mention: false,
+    });
+    if (!delivered) throw new Error('静默调查文本兜底发送失败');
+    return;
+  }
+  const streamer = createStreamer(message);
+  await streamer.start();
+  streamer.handle({ type: 'answer_delta', content: text });
+  await streamer.finish();
+  if (!streamer.isAvailable) {
+    throw new Error('卡片创建失败，且该消息没有可用的 sessionWebhook');
+  }
 }

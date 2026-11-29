@@ -84,6 +84,8 @@ import type {
   SkillResourceInfo,
   SkillUsageSummary,
   SkillValidationResult,
+  ActivationDecisionRecord,
+  GroupActivationRuntime,
   StreamStatus,
   TracePage,
   UsageSummary,
@@ -317,6 +319,13 @@ export const api = {
     request<{ policy: GroupPolicy }>(
       `/groups/${encodeURIComponent(conversationId)}/policy`,
     ),
+  updateDefaultGroupPolicy: (
+    body: Partial<Omit<GroupPolicy, 'conversationId'>>,
+  ) =>
+    request<{ defaults: DefaultGroupPolicy }>('/groups/default-policy', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
   updateGroupPolicy: (
     conversationId: string,
     body: Partial<Omit<GroupPolicy, 'conversationId'>>,
@@ -325,6 +334,22 @@ export const api = {
       `/groups/${encodeURIComponent(conversationId)}/policy`,
       { method: 'PUT', body: JSON.stringify(body) },
     ),
+  groupActivation: (conversationId: string, limit = 20) =>
+    request<{
+      conversationId: string;
+      runtime: GroupActivationRuntime;
+      recentDecisions: ActivationDecisionRecord[];
+    }>(
+      `/groups/${encodeURIComponent(conversationId)}/activation?limit=${limit}`,
+    ),
+  closeGroupActivation: (conversationId: string) =>
+    request<{
+      conversationId: string;
+      closed: boolean;
+      runtime: GroupActivationRuntime;
+    }>(`/groups/${encodeURIComponent(conversationId)}/activation/close`, {
+      method: 'POST',
+    }),
   emergencyMute: (conversationId?: string) =>
     request<{ muted: string[]; defaultMuted: boolean }>(
       '/groups/emergency-mute',

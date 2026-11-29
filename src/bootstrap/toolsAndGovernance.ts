@@ -23,6 +23,8 @@ import { DrizzleTestcaseWorkspaceStore } from '../db/DrizzleTestcaseWorkspaceSto
 import { DingTalkAdminTextSender } from '../dingtalk/AdminTextSender.js';
 import { DingTalkMediaSender } from '../dingtalk/MediaSender.js';
 import { GroupTranscriptArchive } from '../bystander/GroupTranscriptArchive.js';
+import type { GroupActivationRegistry } from '../bystander/GroupActivationRegistry.js';
+import type { ActivationDecisionLog } from '../bystander/ActivationDecisionLog.js';
 import { GlossaryCandidateService } from '../glossary/GlossaryCandidateService.js';
 import { GlossaryService } from '../glossary/GlossaryService.js';
 import {
@@ -112,6 +114,12 @@ export interface ToolsAndGovernanceDeps {
   isLeader: () => boolean;
   redactionEnabled: boolean;
   getDwsWriteTasksService: () => DwsWriteTaskService | null;
+  getListeningGroups?: () => Iterable<string>;
+  getActivationRegistry?: () => Pick<
+    GroupActivationRegistry,
+    'getActive' | 'close'
+  > | null;
+  getActivationDecisions?: () => Pick<ActivationDecisionLog, 'list'> | null;
 }
 
 export interface ToolsAndGovernanceContext {
@@ -163,6 +171,9 @@ export async function setupToolsAndGovernance(
     isLeader,
     redactionEnabled,
     getDwsWriteTasksService,
+    getListeningGroups,
+    getActivationRegistry,
+    getActivationDecisions,
   } = deps;
   const logger = harnessLogger;
 
@@ -333,6 +344,13 @@ export async function setupToolsAndGovernance(
     traces: traceStore,
     groups: groupDirectory,
     groupText: mediaSender,
+    ...(getListeningGroups ? { listeningGroups: getListeningGroups } : {}),
+    ...(getActivationRegistry
+      ? { activationRegistry: getActivationRegistry }
+      : {}),
+    ...(getActivationDecisions
+      ? { activationDecisions: getActivationDecisions }
+      : {}),
     logger,
   });
   const adminTextSender = new DingTalkAdminTextSender({

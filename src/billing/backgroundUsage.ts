@@ -3,6 +3,7 @@ import type { ChatStreamChunk } from '../types/core.js';
 /** 后台维护类 LLM 调用的归因标签（写入 usage_ledger.worker / job_kind） */
 export type BackgroundWorker =
   | 'triage'
+  | 'activation'
   | 'memory_compress'
   | 'memory_extract';
 

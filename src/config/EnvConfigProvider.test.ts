@@ -133,6 +133,54 @@ describe('EnvConfigProvider model profiles', () => {
   });
 });
 
+describe('EnvConfigProvider group activation', () => {
+  it('默认关闭并提供完整的 5 分钟激活策略', () => {
+    const provider = new EnvConfigProvider({});
+    expect(provider.getBystanderConfig()).toMatchObject({
+      activationEnabled: false,
+      activationTtlSeconds: 300,
+      activationConfidence: 0.7,
+      activationDebounceMs: 1500,
+      activationJudgeTimeoutMs: 4000,
+      activationModelRole: 'proactive',
+      activationMaxReplies: 0,
+      activationReplyWindowSeconds: 600,
+      activationReplyLockSeconds: 180,
+      activationRefreshOnScheduled: false,
+      activationShadowMode: false,
+    });
+  });
+
+  it('解析环境变量并裁剪非法数值、回退非法模型角色', () => {
+    const provider = new EnvConfigProvider({
+      GROUP_ACTIVATION_ENABLED: 'true',
+      GROUP_ACTIVATION_TTL_SECONDS: '999999',
+      GROUP_ACTIVATION_CONFIDENCE: '2',
+      GROUP_ACTIVATION_DEBOUNCE_MS: '-1',
+      GROUP_ACTIVATION_JUDGE_TIMEOUT_MS: '0',
+      GROUP_ACTIVATION_MODEL_ROLE: 'invalid',
+      GROUP_ACTIVATION_MAX_REPLIES: '3',
+      GROUP_ACTIVATION_REPLY_WINDOW_SECONDS: '900',
+      GROUP_ACTIVATION_REPLY_LOCK_SECONDS: '240',
+      GROUP_ACTIVATION_REFRESH_ON_SCHEDULED: 'true',
+      GROUP_ACTIVATION_SHADOW_MODE: 'true',
+    });
+    expect(provider.getBystanderConfig()).toMatchObject({
+      activationEnabled: true,
+      activationTtlSeconds: 86_400,
+      activationConfidence: 1,
+      activationDebounceMs: 0,
+      activationJudgeTimeoutMs: 1,
+      activationModelRole: 'proactive',
+      activationMaxReplies: 3,
+      activationReplyWindowSeconds: 900,
+      activationReplyLockSeconds: 240,
+      activationRefreshOnScheduled: true,
+      activationShadowMode: true,
+    });
+  });
+});
+
 describe('EnvConfigProvider web search', () => {
   it('默认搜狗引擎并互备夸克，复用智谱的 baseUrl 与 API Key', () => {
     const provider = new EnvConfigProvider({

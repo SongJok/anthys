@@ -88,6 +88,91 @@ describe('StreamGateway', () => {
     expect(handler).not.toHaveBeenCalled();
   });
 
+  it('业务 messageId 已被 DWS 领取时，真实 @ 消息仍由 Stream 主链处理', async () => {
+    const client = new FakeClient();
+    const handler = vi.fn(async (_message: InboundMessage) => undefined);
+    const claimMessage = vi.fn(async () => false);
+    const gateway = new StreamGateway({ client, handler, claimMessage });
+
+    await gateway.dispatch(
+      payload({
+        conversationType: '2',
+        isInAtList: true,
+        text: { content: '@小钉 你好' },
+      }),
+      'msg-header-1',
+    );
+
+    expect(claimMessage).toHaveBeenCalledWith('msg-1');
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(handler.mock.calls[0]?.[0]).toMatchObject({ isAtBot: true });
+  });
+
+  it('业务 messageId 已被 DWS 领取时，非 @ 旁听副本不进入任一处理链', async () => {
+    const client = new FakeClient();
+    const handler = vi.fn(async () => undefined);
+    const bystanderHandler = vi.fn(async () => undefined);
+    const claimMessage = vi.fn(async () => false);
+    const gateway = new StreamGateway({
+      client,
+      handler,
+      bystanderHandler,
+      claimMessage,
+    });
+
+    await gateway.dispatch(
+      payload({ conversationType: '2', atUsers: [] }),
+      'msg-header-1',
+    );
+
+    expect(handler).not.toHaveBeenCalled();
+    expect(bystanderHandler).not.toHaveBeenCalled();
+  });
+
+  it('共享 ingress 领取异常时，真实 @ 仍由 Stream 权威主链处理', async () => {
+    const client = new FakeClient();
+    const handler = vi.fn(async (_message: InboundMessage) => undefined);
+    const claimMessage = vi.fn(async () => {
+      throw new Error('db down');
+    });
+    const gateway = new StreamGateway({ client, handler, claimMessage });
+
+    await gateway.dispatch(
+      payload({
+        conversationType: '2',
+        isInAtList: true,
+        text: { content: '@小钉 你好' },
+      }),
+      'msg-header-claim-error',
+    );
+
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(handler.mock.calls[0]?.[0]).toMatchObject({ isAtBot: true });
+  });
+
+  it('共享 ingress 领取异常时，非 @ 旁听副本失败关闭', async () => {
+    const client = new FakeClient();
+    const handler = vi.fn(async (_message: InboundMessage) => undefined);
+    const bystanderHandler = vi.fn(async (_message: InboundMessage) => undefined);
+    const claimMessage = vi.fn(async () => {
+      throw new Error('db down');
+    });
+    const gateway = new StreamGateway({
+      client,
+      handler,
+      bystanderHandler,
+      claimMessage,
+    });
+
+    await gateway.dispatch(
+      payload({ conversationType: '2', atUsers: [] }),
+      'msg-header-claim-error',
+    );
+
+    expect(handler).not.toHaveBeenCalled();
+    expect(bystanderHandler).not.toHaveBeenCalled();
+  });
+
   it('共享去重异常时回退到本地去重', async () => {
     const client = new FakeClient();
     const handler = vi.fn(async () => undefined);
@@ -105,7 +190,9 @@ describe('StreamGateway', () => {
     await gateway.dispatch(payload(), 'msg-10');
 
     expect(handler).toHaveBeenCalledTimes(1);
-    expect(claim).toHaveBeenCalledTimes(1);
+    expect(claim).toHaveBeenCalledTimes(2);
+    expect(claim).toHaveBeenNthCalledWith(1, 'stream:msg-10', 600);
+    expect(claim).toHaveBeenNthCalledWith(2, 'stream:msg-1', 600);
   });
 
   it('收到回调先 ACK 再异步处理', async () => {
@@ -170,10 +257,15 @@ describe('StreamGateway', () => {
     });
   });
 
-  it('hasSeen 覆盖业务 msgId，供 DWS 旁听去重', async () => {
+  it('hasSeen 覆盖业务 msgId，并共享登记给其他实例的 DWS 去重', async () => {
     const client = new FakeClient();
     const handler = vi.fn(async (_message: InboundMessage) => undefined);
-    const gateway = new StreamGateway({ client, handler });
+    const claim = vi.fn(async () => true);
+    const gateway = new StreamGateway({
+      client,
+      handler,
+      dedupeStore: { claim },
+    });
 
     await gateway.dispatch(
       payload({
@@ -188,6 +280,58 @@ describe('StreamGateway', () => {
     expect(handler).toHaveBeenCalledTimes(1);
     expect(gateway.hasSeen('header-1')).toBe(true);
     expect(gateway.hasSeen('msg-business-1')).toBe(true);
+    expect(claim).toHaveBeenNthCalledWith(1, 'stream:header-1', 600);
+    expect(claim).toHaveBeenNthCalledWith(2, 'stream:msg-business-1', 600);
+  });
+
+  it('DWS 已领取且业务 messageId 共享去重异常时，真实 @ 仍进入权威主链', async () => {
+    const client = new FakeClient();
+    const handler = vi.fn(async (_message: InboundMessage) => undefined);
+    const claimMessage = vi.fn(async () => false);
+    const claim = vi
+      .fn()
+      .mockResolvedValueOnce(true)
+      .mockRejectedValueOnce(new Error('db down'));
+    const gateway = new StreamGateway({
+      client,
+      handler,
+      claimMessage,
+      dedupeStore: { claim },
+    });
+
+    await gateway.dispatch(
+      payload({
+        conversationType: '2',
+        isInAtList: true,
+        text: { content: '@小钉 你好' },
+      }),
+      'msg-header-shared-error',
+    );
+
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(claim).toHaveBeenNthCalledWith(2, 'stream:msg-1', 600);
+  });
+
+  it('业务 msgId 已被其他实例领取时跳过处理', async () => {
+    const client = new FakeClient();
+    const handler = vi.fn(async (_message: InboundMessage) => undefined);
+    const claim = vi
+      .fn()
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false);
+    const gateway = new StreamGateway({
+      client,
+      handler,
+      dedupeStore: { claim },
+    });
+
+    await gateway.dispatch(
+      payload({ msgId: 'msg-business-claimed' }),
+      'header-business-claimed',
+    );
+
+    expect(handler).not.toHaveBeenCalled();
+    expect(claim).toHaveBeenNthCalledWith(2, 'stream:msg-business-claimed', 600);
   });
 
   it('群聊只有 @ 没有正文的消息仍交给主处理链路', async () => {
@@ -424,5 +568,48 @@ describe('StreamGateway', () => {
       'card-2',
     );
     expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('Stream 非@群旁听副本不登记 stream-handled，避免自我抑制', async () => {
+    const client = new FakeClient();
+    const bystanderHandler = vi.fn(async () => undefined);
+    const markStreamHandled = vi.fn();
+    const gateway = new StreamGateway({
+      client,
+      handler: async () => undefined,
+      bystanderHandler,
+      markStreamHandled,
+    });
+
+    await gateway.dispatch(
+      payload({ conversationType: '2', atUsers: [] }),
+      'msg-header-group',
+    );
+
+    expect(bystanderHandler).toHaveBeenCalledTimes(1);
+    expect(markStreamHandled).not.toHaveBeenCalled();
+  });
+
+  it('Stream 群@主链仍登记 stream-handled，供 DWS 副本让渡', async () => {
+    const client = new FakeClient();
+    const handler = vi.fn(async () => undefined);
+    const markStreamHandled = vi.fn();
+    const gateway = new StreamGateway({
+      client,
+      handler,
+      markStreamHandled,
+    });
+
+    await gateway.dispatch(
+      payload({
+        conversationType: '2',
+        isInAtList: true,
+        text: { content: '@小钉 你好' },
+      }),
+      'msg-header-at',
+    );
+
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(markStreamHandled).toHaveBeenCalledWith('msg-1');
   });
 });

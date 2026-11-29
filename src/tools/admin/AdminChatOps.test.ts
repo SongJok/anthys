@@ -23,9 +23,13 @@ import type {
   GroupPolicyStore,
 } from '../../db/configSchema.js';
 import type { GroupBystanderPolicy } from '../../types/bystander-and-memory.js';
+import { normalizeActivationPolicy } from '../../types/bystander-and-memory.js';
 import type { IConfigProvider } from '../../config/IConfigProvider.js';
 import { DynamicConfigCenter } from '../../config/DynamicConfigCenter.js';
 import { ToolRegistry } from '../../harness/ToolRegistry.js';
+import { GroupActivationRegistry } from '../../bystander/GroupActivationRegistry.js';
+import { ActivationDecisionLog } from '../../bystander/ActivationDecisionLog.js';
+import { MemorySharedStateStore } from '../../cluster/SharedStateStore.js';
 import {
   ADMIN_TOOL_NAMES,
   AdminChatOpsToolProvider,
@@ -259,6 +263,7 @@ function fakeDefaults(): IConfigProvider {
       confidenceThreshold: 0.82,
       triggerTopics: ['线上故障'],
       debounceMs: 8_000,
+      ...normalizeActivationPolicy({}),
     }),
     getDatabaseUrl: () => 'postgres://localhost:5432/test',
     assertReady: () => undefined,
@@ -506,11 +511,25 @@ describe('AdminChatOps 热改配置', () => {
 
     const updated = JSON.parse(
       await tool.execute(
-        { action: 'update', conversationId: 'cid-dev', cooldownSeconds: 600 },
+        {
+          action: 'update',
+          conversationId: 'cid-dev',
+          cooldownSeconds: 600,
+          activationEnabled: true,
+          activationTtlSeconds: 420,
+          activationModelRole: 'default',
+          activationShadowMode: true,
+        },
         ctx('1', ADMIN_ID),
       ),
     );
     expect(updated.policy.cooldownSeconds).toBe(600);
+    expect(updated.policy).toMatchObject({
+      activationEnabled: true,
+      activationTtlSeconds: 420,
+      activationModelRole: 'default',
+      activationShadowMode: true,
+    });
     expect((await h.center.getGroupPolicy('cid-dev')).cooldownSeconds).toBe(600);
 
     const muted = JSON.parse(
@@ -521,6 +540,9 @@ describe('AdminChatOps 热改配置', () => {
     );
     expect(muted.mutedGroups).toEqual(['cid-dev']);
     expect((await h.center.getGroupPolicy('cid-dev')).bystanderEnabled).toBe(
+      false,
+    );
+    expect((await h.center.getGroupPolicy('cid-dev')).activationEnabled).toBe(
       false,
     );
     expect(h.audit.entries[0]?.actionType).toBe('EMERGENCY_MUTE');
@@ -620,5 +642,145 @@ describe('AdminChatOps 热改配置', () => {
     expect(result.traces[0].id).toBe('trace-slow');
     expect(result.traces[0].durationMs).toBe(15_000);
     expect(h.audit.entries[0]?.actionType).toBe('QUERY_STATS');
+  });
+
+  it('注入 listeningGroups 与 activationRegistry 后返回实时激活字段并支持 close_activation', async () => {
+    const activationRegistry = new GroupActivationRegistry({
+      sharedState: new MemorySharedStateStore(() => NOW),
+      now: () => NOW,
+    });
+    await activationRegistry.touch(
+      'cid-dev',
+      { source: 'at', senderNick: '张三' },
+      300,
+    );
+    await activationRegistry.recordReply(
+      'cid-dev',
+      { ttlSeconds: 300 },
+      { replySnippet: 'ok', targetNick: '张三' },
+    );
+
+    const decisionLog = new ActivationDecisionLog();
+    decisionLog.record({
+      at: NOW,
+      conversationId: 'cid-dev',
+      messageId: 'dec-1',
+      senderNick: '张三',
+      messageSnippet: '昨天那条报错看好了吗',
+      outcome: 'shadow_mode',
+      handled: false,
+      shadow: true,
+      verdict: {
+        directed: true,
+        needsReply: true,
+        confidence: 0.9,
+        intent: 'follow_up',
+        reason: '影子模式命中',
+      },
+    });
+
+    let registryRef: GroupActivationRegistry | null = activationRegistry;
+    const provider = new AdminChatOpsToolProvider({
+      configCenter: h.center,
+      mcp: h.mcp,
+      traces: h.traces,
+      groups: {
+        listGroups: async () => [
+          {
+            conversationId: 'cid-dev',
+            title: '研发大群',
+            conversationType: '2',
+            bystanderEnabled: true,
+            proactiveReplyEnabled: true,
+            lastActiveAt: NOW,
+          },
+          {
+            conversationId: 'cid-ops',
+            title: '运维值班群',
+            conversationType: '2',
+            bystanderEnabled: true,
+            proactiveReplyEnabled: true,
+            lastActiveAt: NOW - 1_000,
+          },
+        ],
+      },
+      groupText: h.groupText,
+      listeningGroups: () => ['cid-dev'],
+      activationRegistry: () => registryRef,
+      activationDecisions: () => decisionLog,
+      now: () => NOW,
+    });
+
+    const tools = await provider.getTools(ctx('1', ADMIN_ID));
+    const listTool = tools.find((item) => item.name === 'admin_list_groups')!;
+    const listed = JSON.parse(await listTool.execute({}, ctx('1', ADMIN_ID)));
+    expect(listed.groups[0]).toMatchObject({
+      conversationId: 'cid-dev',
+      listening: true,
+      policyOverridden: true,
+      activationActive: true,
+      activationExpiresAt: NOW + 300_000,
+      activationReplyCount: 1,
+    });
+    expect(listed.groups[0].recentActivationDecisions).toBeUndefined();
+    expect(listed.groups[1]).toMatchObject({
+      conversationId: 'cid-ops',
+      listening: false,
+      policyOverridden: false,
+      activationActive: false,
+      activationExpiresAt: null,
+      activationReplyCount: 0,
+    });
+
+    const focused = JSON.parse(
+      await listTool.execute({ conversationId: 'cid-dev' }, ctx('1', ADMIN_ID)),
+    );
+    expect(focused.groups).toHaveLength(1);
+    expect(focused.groups[0].recentActivationDecisions).toHaveLength(1);
+    expect(focused.groups[0].recentActivationDecisions[0]).toMatchObject({
+      messageId: 'dec-1',
+      outcome: 'shadow_mode',
+    });
+
+    const configTool = tools.find(
+      (item) => item.name === 'admin_configure_group_bystander',
+    )!;
+    const auditBefore = h.audit.entries.length;
+    const closed = JSON.parse(
+      await configTool.execute(
+        { action: 'close_activation', conversationId: 'cid-dev' },
+        ctx('1', ADMIN_ID),
+      ),
+    );
+    expect(closed).toEqual({
+      ok: true,
+      conversationId: 'cid-dev',
+      closed: true,
+      activationActive: false,
+    });
+    expect(await activationRegistry.getActive('cid-dev')).toBeNull();
+    expect(h.audit.entries).toHaveLength(auditBefore + 1);
+    expect(h.audit.entries[0]?.actionType).toBe('UPDATE_GROUP_POLICY');
+
+    const closedAgain = JSON.parse(
+      await configTool.execute(
+        { action: 'close_activation', conversationId: 'cid-dev' },
+        ctx('1', ADMIN_ID),
+      ),
+    );
+    expect(closedAgain.closed).toBe(false);
+
+    // 注册表不可用时，list 不伪造激活态且 close_activation 报错
+    registryRef = null;
+    const listedWithoutReg = JSON.parse(
+      await listTool.execute({}, ctx('1', ADMIN_ID)),
+    );
+    expect(listedWithoutReg.groups[0].activationActive).toBeUndefined();
+    await expect(
+      configTool.execute(
+        { action: 'close_activation', conversationId: 'cid-dev' },
+        ctx('1', ADMIN_ID),
+      ),
+    ).rejects.toThrow(/未配置群激活状态注册表/);
   });
 });

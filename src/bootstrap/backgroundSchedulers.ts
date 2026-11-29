@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { formatTraceSenderNick } from '../admin-api/runtime.js';
 import type { MetricsRegistry } from '../admin-api/metrics.js';
+import type { GroupActivationRegistry } from '../bystander/GroupActivationRegistry.js';
+import type { BystanderPolicyProvider } from '../bystander/BystanderPolicyProvider.js';
+import { isActivationEnabled, isQaModeActive } from '../types/bystander-and-memory.js';
 import type { DynamicConfigCenter } from '../config/DynamicConfigCenter.js';
 import type { DrizzleScheduledTaskStore } from '../db/schedulerSchema.js';
 import type { DingTalkAdminTextSender } from '../dingtalk/AdminTextSender.js';
@@ -65,6 +68,8 @@ export interface BackgroundSchedulersDeps {
   isLeader: () => boolean;
   isProjectSyncRunning: () => boolean;
   isBystanderListenRunning: () => boolean;
+  activationRegistry?: Pick<GroupActivationRegistry, 'captureGeneration' | 'touch'>;
+  policyProvider?: Pick<BystanderPolicyProvider, 'getPolicy'>;
 }
 
 export interface BackgroundSchedulersContext {
@@ -108,6 +113,8 @@ export function setupBackgroundSchedulers(
     isLeader,
     isProjectSyncRunning,
     isBystanderListenRunning,
+    activationRegistry,
+    policyProvider,
   } = deps;
 
   const taskService = new TaskService({
@@ -276,6 +283,19 @@ export function setupBackgroundSchedulers(
     }
     const now = Date.now();
     const creatorName = await resolveEmployeeDisplayName(input.createdBy);
+    let activationGeneration: number | undefined;
+    if (activationRegistry && policyProvider) {
+      try {
+        activationGeneration = await activationRegistry.captureGeneration(
+          input.conversationId,
+        );
+      } catch (error) {
+        logger.warn(
+          { conversationId: input.conversationId, error: errorText(error) },
+          'failed to capture activation generation before scheduled group reply',
+        );
+      }
+    }
     const message: InboundMessage = {
       messageId: `group_report_${input.id}_${now}`,
       conversationId: input.conversationId,
@@ -315,6 +335,34 @@ export function setupBackgroundSchedulers(
         if (!result.ok) {
           throw new Error(result.error ?? '群文本兜底发送失败');
         }
+      }
+    }
+    if (activationRegistry && policyProvider && activationGeneration !== undefined) {
+      try {
+        const policy = await policyProvider.getPolicy(input.conversationId);
+        if (
+          isActivationEnabled(policy) &&
+          policy.bystanderEnabled &&
+          policy.proactiveReplyEnabled &&
+          policy.activationRefreshOnScheduled === true &&
+          !isQaModeActive(policy, Date.now())
+        ) {
+          await activationRegistry.touch(
+            input.conversationId,
+            {
+              source: 'reply',
+              replySnippet: text,
+              expectedGeneration: activationGeneration,
+            },
+            policy.activationTtlSeconds,
+            policy.activationReplyWindowSeconds,
+          );
+        }
+      } catch (error) {
+        logger.warn(
+          { conversationId: input.conversationId, error: errorText(error) },
+          'failed to refresh activation after scheduled group reply',
+        );
       }
     }
     logger.info(

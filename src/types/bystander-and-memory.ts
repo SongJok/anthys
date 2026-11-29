@@ -17,10 +17,170 @@ export interface GroupBystanderPolicy {
   qaModeEnabled?: boolean;
   /** 答疑模式到期时间（epoch ms）；0 或缺省表示不限时 */
   qaModeExpiresAt?: number;
+  /** 激活态：@ 或机器人回复后进入滑动窗口，LLM 自主判定非 @ 定向消息 */
+  activationEnabled?: boolean;
+  activationTtlSeconds?: number;
+  activationConfidence?: number;
+  activationDebounceMs?: number;
+  activationJudgeTimeoutMs?: number;
+  activationModelRole?: 'proactive' | 'default';
+  activationMaxReplies?: number;
+  activationReplyWindowSeconds?: number;
+  activationReplyLockSeconds?: number;
+  activationRefreshOnScheduled?: boolean;
+  /** 影子模式：只记录判官结果，不新增回复，保持现有旁听行为 */
+  activationShadowMode?: boolean;
 }
 
 /** 答疑模式默认时长：2 小时 */
 export const DEFAULT_QA_MODE_TTL_SECONDS = 7_200;
+
+export const DEFAULT_ACTIVATION_TTL_SECONDS = 300;
+export const DEFAULT_ACTIVATION_CONFIDENCE = 0.7;
+export const DEFAULT_ACTIVATION_DEBOUNCE_MS = 1_500;
+export const DEFAULT_ACTIVATION_JUDGE_TIMEOUT_MS = 4_000;
+export const DEFAULT_ACTIVATION_REPLY_WINDOW_SECONDS = 600;
+export const DEFAULT_ACTIVATION_REPLY_LOCK_SECONDS = 180;
+
+export type ActivationPolicyConfig = Required<
+  Pick<
+    GroupBystanderPolicy,
+    | 'activationEnabled'
+    | 'activationTtlSeconds'
+    | 'activationConfidence'
+    | 'activationDebounceMs'
+    | 'activationJudgeTimeoutMs'
+    | 'activationModelRole'
+    | 'activationMaxReplies'
+    | 'activationReplyWindowSeconds'
+    | 'activationReplyLockSeconds'
+    | 'activationRefreshOnScheduled'
+    | 'activationShadowMode'
+  >
+>;
+
+type ActivationPolicyInput = Partial<
+  Omit<GroupBystanderPolicy, 'activationModelRole'>
+> & { activationModelRole?: string };
+
+function boundedActivationNumber(
+  value: unknown,
+  fallback: number,
+  min: number,
+  max: number,
+  integer = true,
+): number {
+  const numeric = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(numeric)) return fallback;
+  const normalized = integer ? Math.trunc(numeric) : numeric;
+  return Math.min(max, Math.max(min, normalized));
+}
+
+export function normalizeActivationPolicy(
+  input: ActivationPolicyInput,
+  fallback: ActivationPolicyInput = {},
+): ActivationPolicyConfig {
+  const value = (key: keyof ActivationPolicyConfig): unknown =>
+    input[key] ?? fallback[key];
+  return {
+    activationEnabled: value('activationEnabled') === true,
+    activationTtlSeconds: boundedActivationNumber(
+      value('activationTtlSeconds'),
+      DEFAULT_ACTIVATION_TTL_SECONDS,
+      1,
+      86_400,
+    ),
+    activationConfidence: boundedActivationNumber(
+      value('activationConfidence'),
+      DEFAULT_ACTIVATION_CONFIDENCE,
+      0,
+      1,
+      false,
+    ),
+    activationDebounceMs: boundedActivationNumber(
+      value('activationDebounceMs'),
+      DEFAULT_ACTIVATION_DEBOUNCE_MS,
+      0,
+      60_000,
+    ),
+    activationJudgeTimeoutMs: boundedActivationNumber(
+      value('activationJudgeTimeoutMs'),
+      DEFAULT_ACTIVATION_JUDGE_TIMEOUT_MS,
+      1,
+      60_000,
+    ),
+    activationModelRole:
+      value('activationModelRole') === 'default' ? 'default' : 'proactive',
+    activationMaxReplies: boundedActivationNumber(
+      value('activationMaxReplies'),
+      0,
+      0,
+      10_000,
+    ),
+    activationReplyWindowSeconds: boundedActivationNumber(
+      value('activationReplyWindowSeconds'),
+      DEFAULT_ACTIVATION_REPLY_WINDOW_SECONDS,
+      1,
+      86_400,
+    ),
+    activationReplyLockSeconds: boundedActivationNumber(
+      value('activationReplyLockSeconds'),
+      DEFAULT_ACTIVATION_REPLY_LOCK_SECONDS,
+      1,
+      3_600,
+    ),
+    activationRefreshOnScheduled: value('activationRefreshOnScheduled') === true,
+    activationShadowMode: value('activationShadowMode') === true,
+  };
+}
+
+export function activationPolicyPatch(
+  input: Partial<GroupBystanderPolicy>,
+): Partial<ActivationPolicyConfig> {
+  const normalized = normalizeActivationPolicy(input);
+  const patch: Partial<ActivationPolicyConfig> = {};
+  if (input.activationEnabled !== undefined) {
+    patch.activationEnabled = input.activationEnabled === true;
+  }
+  if (input.activationTtlSeconds !== undefined) {
+    patch.activationTtlSeconds = normalized.activationTtlSeconds;
+  }
+  if (input.activationConfidence !== undefined) {
+    patch.activationConfidence = normalized.activationConfidence;
+  }
+  if (input.activationDebounceMs !== undefined) {
+    patch.activationDebounceMs = normalized.activationDebounceMs;
+  }
+  if (input.activationJudgeTimeoutMs !== undefined) {
+    patch.activationJudgeTimeoutMs = normalized.activationJudgeTimeoutMs;
+  }
+  if (input.activationModelRole !== undefined) {
+    patch.activationModelRole = normalized.activationModelRole;
+  }
+  if (input.activationMaxReplies !== undefined) {
+    patch.activationMaxReplies = normalized.activationMaxReplies;
+  }
+  if (input.activationReplyWindowSeconds !== undefined) {
+    patch.activationReplyWindowSeconds = normalized.activationReplyWindowSeconds;
+  }
+  if (input.activationReplyLockSeconds !== undefined) {
+    patch.activationReplyLockSeconds = normalized.activationReplyLockSeconds;
+  }
+  if (input.activationRefreshOnScheduled !== undefined) {
+    patch.activationRefreshOnScheduled =
+      input.activationRefreshOnScheduled === true;
+  }
+  if (input.activationShadowMode !== undefined) {
+    patch.activationShadowMode = input.activationShadowMode === true;
+  }
+  return patch;
+}
+
+export function isActivationEnabled(
+  policy: Pick<GroupBystanderPolicy, 'activationEnabled'>,
+): boolean {
+  return policy.activationEnabled === true;
+}
 
 /** 答疑模式是否生效：开关开启且未到期（旁听/主动回复总开关仍需另行满足） */
 export function isQaModeActive(
@@ -39,6 +199,8 @@ export interface BystanderEvaluationResult {
   triggerReason: 'PROD_INCIDENT' | 'UNANSWERED_QUESTION' | 'FACT_CHECK' | 'NONE';
   extractedQuery: string;
   rationale: string;
+  /** 激活态判官已确认消息直接指向机器人，使用独立置信阈值与对话框定 */
+  activation?: boolean;
 }
 
 export type BystanderDecision = BystanderEvaluationResult;
@@ -226,6 +388,17 @@ export function createDefaultBystanderPolicy(
     cooldownSeconds: DEFAULT_COOLDOWN_SECONDS,
     confidenceThreshold: DEFAULT_CONFIDENCE_THRESHOLD,
     triggerTopics: [...DEFAULT_TRIGGER_TOPICS],
+    activationEnabled: false,
+    activationTtlSeconds: DEFAULT_ACTIVATION_TTL_SECONDS,
+    activationConfidence: DEFAULT_ACTIVATION_CONFIDENCE,
+    activationDebounceMs: DEFAULT_ACTIVATION_DEBOUNCE_MS,
+    activationJudgeTimeoutMs: DEFAULT_ACTIVATION_JUDGE_TIMEOUT_MS,
+    activationModelRole: 'proactive',
+    activationMaxReplies: 0,
+    activationReplyWindowSeconds: DEFAULT_ACTIVATION_REPLY_WINDOW_SECONDS,
+    activationReplyLockSeconds: DEFAULT_ACTIVATION_REPLY_LOCK_SECONDS,
+    activationRefreshOnScheduled: false,
+    activationShadowMode: false,
     ...overrides,
   };
 }

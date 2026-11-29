@@ -204,6 +204,9 @@ async function main(): Promise<void> {
     };
 
     let dwsWriteTasksRef: Awaited<ReturnType<typeof setupDingTalkIngress>>['dwsWriteTasksService'] | null = null;
+    let listeningGroupsRef: (() => Iterable<string>) | null = null;
+    let activationRegistryRef: Awaited<ReturnType<typeof setupMemoryAndBystander>>['activationRegistry'] | null = null;
+    let activationDecisionLogRef: Awaited<ReturnType<typeof setupMemoryAndBystander>>['activationDecisionLog'] | null = null;
     const tools = await setupToolsAndGovernance({
       dbHandle,
       configCenter,
@@ -220,6 +223,9 @@ async function main(): Promise<void> {
       isLeader,
       redactionEnabled,
       getDwsWriteTasksService: () => dwsWriteTasksRef,
+      getListeningGroups: () => listeningGroupsRef?.() ?? [],
+      getActivationRegistry: () => activationRegistryRef,
+      getActivationDecisions: () => activationDecisionLogRef,
     });
     toolRegistryRef = tools.toolRegistry;
 
@@ -257,7 +263,10 @@ async function main(): Promise<void> {
       runtimes,
       extensions,
       testcaseWorkspaces: tools.testcaseWorkspaces,
+      whitelist,
     });
+    activationRegistryRef = memory.activationRegistry;
+    activationDecisionLogRef = memory.activationDecisionLog;
 
     const runtimeRegistry = runtimes.createRuntimeRegistry(
       memory.harness,
@@ -299,6 +308,7 @@ async function main(): Promise<void> {
       getAccessToken,
     });
     dwsWriteTasksRef = ingress.dwsWriteTasksService;
+    listeningGroupsRef = ingress.getAllowedListenConversations;
 
     const schedulers = setupBackgroundSchedulers({
       configCenter,
@@ -319,6 +329,8 @@ async function main(): Promise<void> {
       isLeader,
       isProjectSyncRunning: extensions.isProjectSyncRunning,
       isBystanderListenRunning: ingress.isBystanderListenRunning,
+      activationRegistry: memory.activationRegistry,
+      policyProvider: memory.policyProvider,
     });
     schedulersRef = schedulers;
 
@@ -388,6 +400,18 @@ async function main(): Promise<void> {
     tools.retentionService.start(
       envSeconds(process.env.DATA_CLEANUP_INTERVAL_SECONDS, 86_400) * 1_000,
     );
+    let sharedStateSweepTimer: ReturnType<typeof setInterval> | undefined;
+    if (sharedState?.deleteExpired) {
+      sharedStateSweepTimer = setInterval(() => {
+        void sharedState.deleteExpired!().catch((error) =>
+          logger.warn(
+            { error: errorText(error) },
+            'shared state expired row sweep failed',
+          ),
+        );
+      }, 300_000);
+      sharedStateSweepTimer.unref?.();
+    }
 
     configCenter.on('llm:changed', (event) => {
       const next = event.after as LLMAndPersonaConfig;
@@ -459,6 +483,7 @@ async function main(): Promise<void> {
     cleanupRefs.push(
       () => {
         if (configPoll) clearInterval(configPoll);
+        if (sharedStateSweepTimer) clearInterval(sharedStateSweepTimer);
         extensions.stopProjectSync();
         extensions.stopSkillWatch();
       },

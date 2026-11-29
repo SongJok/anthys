@@ -55,6 +55,10 @@ export interface StreamGatewayOptions {
     claim(key: string, ttlSeconds: number): Promise<boolean>;
   };
   dedupeTtlSeconds?: number;
+  /** DWS/Stream 共用业务 messageId 领取；DWS 仅处理旁听副本 */
+  claimMessage?: (messageId: string) => Promise<boolean>;
+  /** Stream 已接管业务 messageId，供同进程激活判官在投递前让渡 */
+  markStreamHandled?: (messageId: string) => void;
 }
 
 /**
@@ -214,9 +218,49 @@ export class StreamGateway {
       );
       return;
     }
+    const bystanderOnly =
+      message.conversationType === '2' && !message.isAtBot;
+    let claimed = true;
+    if (this.options.claimMessage) {
+      try {
+        claimed = await this.options.claimMessage(message.messageId);
+      } catch (error) {
+        this.options.logger?.warn(
+          {
+            messageId: message.messageId,
+            error: error instanceof Error ? error.message : String(error),
+          },
+          'shared ingress claim failed; authoritative Stream handling retained only for direct messages',
+        );
+        if (bystanderOnly) return;
+      }
+    }
+    if (!claimed && bystanderOnly) {
+      this.options.logger?.info(
+        { messageId: message.messageId },
+        'bystander copy already claimed by DWS',
+      );
+      return;
+    }
+    if (!claimed) {
+      this.options.logger?.info(
+        { messageId: message.messageId },
+        'DWS claimed a copy; Stream retains authoritative main handling',
+      );
+    }
     // DWS 旁听去重拿的是业务 msgId，与回调 header messageId 不同；
-    // 不登记业务 ID 会让 hasSeen 永假，@ 消息被旁听引擎二次回复
-    if (message.messageId !== messageId) this.remember(message.messageId);
+    // 只有 Stream 实际接管主链后才登记，避免非@旁听副本自我抑制。
+    if (message.messageId !== messageId) {
+      if (this.seen.has(message.messageId)) return;
+      this.remember(message.messageId);
+      if (
+        !bystanderOnly &&
+        this.options.dedupeStore &&
+        !(await this.claimShared(message.messageId))
+      ) {
+        return;
+      }
+    }
     if (message.documentReferences?.length) {
       this.options.logger?.info(
         {
@@ -262,6 +306,7 @@ export class StreamGateway {
         return;
       }
     }
+    this.options.markStreamHandled?.(message.messageId);
     if (message.mentionOnly) {
       this.options.logger?.info(
         {

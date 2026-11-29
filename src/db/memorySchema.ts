@@ -28,8 +28,9 @@ import {
 } from 'drizzle-orm/pg-core';
 import type { Database } from './client.js';
 import { conversations } from './schema.js';
-import type {
-  EpisodicSummaryRecord,
+import {
+  normalizeActivationPolicy,
+  type EpisodicSummaryRecord,
   GroupBystanderPolicy,
   SemanticMemoryAdminFilter,
   SemanticMemoryAdminPort,
@@ -136,6 +137,27 @@ export const bystanderPolicies = pgTable('bystander_policies', {
   qaModeExpiresAt: bigint('qa_mode_expires_at', { mode: 'number' })
     .notNull()
     .default(0),
+  activationEnabled: boolean('activation_enabled').notNull().default(false),
+  activationTtlSeconds: integer('activation_ttl_seconds').notNull().default(300),
+  activationConfidence: real('activation_confidence').notNull().default(0.7),
+  activationDebounceMs: integer('activation_debounce_ms').notNull().default(1_500),
+  activationJudgeTimeoutMs: integer('activation_judge_timeout_ms')
+    .notNull()
+    .default(4_000),
+  activationModelRole: varchar('activation_model_role', { length: 16 })
+    .notNull()
+    .default('proactive'),
+  activationMaxReplies: integer('activation_max_replies').notNull().default(0),
+  activationReplyWindowSeconds: integer('activation_reply_window_seconds')
+    .notNull()
+    .default(600),
+  activationReplyLockSeconds: integer('activation_reply_lock_seconds')
+    .notNull()
+    .default(180),
+  activationRefreshOnScheduled: boolean('activation_refresh_on_scheduled')
+    .notNull()
+    .default(false),
+  activationShadowMode: boolean('activation_shadow_mode').notNull().default(false),
   updatedAt: timestamp('updated_at', { withTimezone: true })
     .notNull()
     .defaultNow(),
@@ -670,10 +692,12 @@ export class DrizzleMemoryStore
       triggerTopics: row.triggerTopics,
       qaModeEnabled: row.qaModeEnabled,
       qaModeExpiresAt: row.qaModeExpiresAt,
+      ...normalizeActivationPolicy(row),
     };
   }
 
   public async upsertPolicy(policy: GroupBystanderPolicy): Promise<void> {
+    const activation = normalizeActivationPolicy(policy);
     await this.db
       .insert(bystanderPolicies)
       .values({
@@ -687,6 +711,7 @@ export class DrizzleMemoryStore
         triggerTopics: policy.triggerTopics,
         qaModeEnabled: policy.qaModeEnabled ?? false,
         qaModeExpiresAt: policy.qaModeExpiresAt ?? 0,
+        ...activation,
       })
       .onConflictDoUpdate({
         target: bystanderPolicies.conversationId,
@@ -700,6 +725,7 @@ export class DrizzleMemoryStore
           triggerTopics: policy.triggerTopics,
           qaModeEnabled: policy.qaModeEnabled ?? false,
           qaModeExpiresAt: policy.qaModeExpiresAt ?? 0,
+          ...activation,
           updatedAt: new Date(),
         },
       });

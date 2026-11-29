@@ -14,6 +14,7 @@ import type {
   InboundMessage,
   RunResult,
 } from '../types/core.js';
+import { normalizeActivationPolicy } from '../types/bystander-and-memory.js';
 
 /** McpClientPool 适配为 ChatOps / Web 共用的管控端口 */
 export function createMcpAdminPort(
@@ -391,5 +392,6 @@ export function policySnapshot(
     confidenceThreshold: policy.confidenceThreshold,
     qaModeEnabled: policy.qaModeEnabled ?? false,
     qaModeExpiresAt: policy.qaModeExpiresAt ?? 0,
+    ...normalizeActivationPolicy(policy),
   };
 }

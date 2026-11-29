@@ -17,6 +17,7 @@ import type { Database } from '../db/client.js';
 import { toTranscriptEntry } from '../bystander/GroupTranscriptBuffer.js';
 import { CooldownLimiter } from '../bystander/CooldownLimiter.js';
 import { DwsGroupMessageListener } from '../bystander/DwsGroupMessageListener.js';
+import type { MessageDeliveryLease } from '../bystander/MessageDeliveryArbiter.js';
 import {
   SilentInvestigationService,
   resolveSilentInvestigationConfig,
@@ -40,6 +41,7 @@ import { replyMention } from '../dingtalk/Mentions.js';
 import { StreamGateway, type StreamGatewayLogger } from '../dingtalk/StreamGateway.js';
 import { sendTextFallback } from '../dingtalk/TextFallback.js';
 import { CommandRouter, parseCommand } from '../commands/CommandRouter.js';
+import { detectStopIntent } from '../commands/StopIntent.js';
 import { redactTraceRecord } from '../governance/redaction.js';
 import {
   conversationKeyFor,
@@ -73,8 +75,16 @@ import {
 import { DwsWriteTaskService } from '../tools/dws/DwsWriteTaskService.js';
 import { formatJob, formatJobList, formatJobStatus } from '../jobs/JobService.js';
 import type { SharedStateStore } from '../cluster/SharedStateStore.js';
+import type { ConfigChangeEvent } from '../types/admin-and-console.js';
 import type { DwsWriteTask } from '../types/dws-write-task.js';
-import type { BystanderEvaluationResult } from '../types/bystander-and-memory.js';
+import type {
+  BystanderEvaluationResult,
+  GroupBystanderPolicy,
+} from '../types/bystander-and-memory.js';
+import {
+  isActivationEnabled,
+  isQaModeActive,
+} from '../types/bystander-and-memory.js';
 import type {
   AgentStreamEvent,
   ExecutionContext,
@@ -104,7 +114,9 @@ import {
   runWithTimeout,
   sendSessionWebhook,
   splitForDelivery,
+  surfaceSilentInvestigation,
 } from './envHelpers.js';
+import { closeDeactivatedGroupActivations } from './activationPolicyLifecycle.js';
 import type { WhitelistService } from '../whitelist/WhitelistService.js';
 import type { DrizzleWhitelistStore } from '../db/whitelistSchema.js';
 import type { DrizzleGroupDirectory } from '../db/configSchema.js';
@@ -279,8 +291,8 @@ export async function setupDingTalkIngress(
         streamer.handle({ type: 'answer_delta', content: chunk });
       }
       await streamer.finish();
-      return { channel: 'card' };
     }
+    if (streamer.isAvailable) return { channel: 'card' };
     const original = requesterMessageId
       ? runControl.messageById(requesterMessageId)
       : null;
@@ -393,13 +405,14 @@ export async function setupDingTalkIngress(
     message: InboundMessage,
     text: string,
     proactive = false,
-  ): Promise<void> => {
+    deliveryLease?: MessageDeliveryLease,
+  ): Promise<boolean> => {
+    if (deliveryLease && !(await deliveryLease.verify())) return false;
     const webhook = message.rawPayload.sessionWebhook;
     if (typeof webhook === 'string' && webhook) {
-      await sendSessionWebhook(message, text, cardLogger, {
+      return sendSessionWebhook(message, text, cardLogger, {
         mention: !proactive,
       });
-      return;
     }
     if (message.conversationType === '1') {
       const staffId = (
@@ -408,28 +421,117 @@ export async function setupDingTalkIngress(
         ''
       ).trim();
       if (staffId && staffId !== 'scheduler' && staffId !== 'admin-api') {
+        let delivered = true;
         for (const chunk of splitForDelivery(text)) {
-          await tools.adminTextSender.send([staffId], chunk);
+          const result = await tools.adminTextSender.send([staffId], chunk);
+          delivered = delivered && result.ok;
         }
-        return;
+        return delivered;
       }
     }
-    await sendSessionWebhook(message, text, cardLogger, {
+    return sendSessionWebhook(message, text, cardLogger, {
       mention: !proactive,
     });
+  };
+
+  const isDwsEventMessage = (message: InboundMessage): boolean =>
+    message.rawPayload.source === 'dws_event';
+
+  const isScheduledSource = (message: InboundMessage): boolean =>
+    [
+      'scheduled_task',
+      'agent_job',
+      'group_notify_all',
+      'background_task',
+    ].includes(String(message.rawPayload.source ?? ''));
+
+  const recordGroupActivationReply = async (
+    message: InboundMessage,
+    text: string,
+    expectedGeneration?: number,
+  ): Promise<void> => {
+    if (message.conversationType !== '2' || expectedGeneration === undefined) return;
+    try {
+      const policy = await memory.policyProvider.getPolicy(
+        message.conversationId,
+      );
+      if (
+        !isActivationEnabled(policy) ||
+        !policy.bystanderEnabled ||
+        !policy.proactiveReplyEnabled ||
+        isQaModeActive(policy, Date.now())
+      ) {
+        return;
+      }
+      if (
+        isScheduledSource(message) &&
+        policy.activationRefreshOnScheduled !== true
+      ) {
+        return;
+      }
+      const staffId = await whitelist.resolveStaffId(
+        message.senderStaffId,
+        message.senderNick,
+        isDwsEventMessage(message) ? 'openId' : 'staffId',
+      );
+      await memory.activationRegistry.touch(
+        message.conversationId,
+        {
+          source: 'reply',
+          replySnippet: text,
+          targetNick: message.senderNick,
+          targetStaffId: staffId ?? undefined,
+          expectedGeneration,
+        },
+        policy.activationTtlSeconds,
+        policy.activationReplyWindowSeconds,
+      );
+    } catch (error) {
+      logger.warn(
+        { conversationId: message.conversationId, error: errorText(error) },
+        'failed to refresh activation after group reply',
+      );
+    }
+  };
+
+  const captureGroupActivationGeneration = async (
+    message: InboundMessage,
+  ): Promise<number | undefined> => {
+    if (message.conversationType !== '2') return undefined;
+    try {
+      return await memory.activationRegistry.captureGeneration(
+        message.conversationId,
+      );
+    } catch (error) {
+      logger.warn(
+        { conversationId: message.conversationId, error: errorText(error) },
+        'failed to capture activation generation; reply refresh skipped',
+      );
+      return undefined;
+    }
   };
 
   const replyTo = async (
     message: InboundMessage,
     text: string,
     proactive = false,
-  ): Promise<void> => {
+    options: { recordActivation?: boolean; deliveryLease?: MessageDeliveryLease } = {},
+  ): Promise<boolean> => {
+    if (options.deliveryLease && !(await options.deliveryLease.verify())) return false;
+    const activationGeneration =
+      options.recordActivation === false
+        ? undefined
+        : await captureGroupActivationGeneration(message);
     const webhook = message.rawPayload.sessionWebhook;
     if (typeof webhook === 'string' && webhook) {
-      await sendSessionWebhook(message, text, cardLogger, {
+      const delivered = await sendSessionWebhook(message, text, cardLogger, {
         mention: !proactive,
       });
-      return;
+      if (delivered && options.recordActivation !== false) {
+        await recordGroupActivationReply(message, text, activationGeneration);
+      }
+      if (delivered) await options.deliveryLease?.markDelivered();
+      return delivered;
     }
     const streamer = createStreamer(message, {
       mention: replyMention(message, proactive),
@@ -437,9 +539,14 @@ export async function setupDingTalkIngress(
     await streamer.start();
     streamer.handle({ type: 'answer_delta', content: text });
     await streamer.finish();
-    if (!streamer.isAvailable) {
-      await deliverFallbackText(message, text, proactive);
+    const delivered = streamer.isAvailable
+      ? true
+      : await deliverFallbackText(message, text, proactive, options.deliveryLease);
+    if (delivered && options.recordActivation !== false) {
+      await recordGroupActivationReply(message, text, activationGeneration);
     }
+    if (delivered) await options.deliveryLease?.markDelivered();
+    return delivered;
   };
 
   const notifyDwsWriteTask = async (
@@ -552,24 +659,6 @@ export async function setupDingTalkIngress(
   });
   await dwsWriteTasksService.start();
 
-  const surfaceSilentInvestigation = async (
-    message: InboundMessage,
-    text: string,
-  ): Promise<void> => {
-    const webhook = message.rawPayload.sessionWebhook;
-    if (typeof webhook === 'string' && webhook) {
-      await sendSessionWebhook(message, text, cardLogger, { mention: false });
-      return;
-    }
-    const streamer = createStreamer(message);
-    await streamer.start();
-    streamer.handle({ type: 'answer_delta', content: text });
-    await streamer.finish();
-    if (!streamer.isAvailable) {
-      throw new Error('卡片创建失败，且该消息没有可用的 sessionWebhook');
-    }
-  };
-
   const silentInvestigationConfig = resolveSilentInvestigationConfig(process.env);
   const silentInvestigation = new SilentInvestigationService({
     config: silentInvestigationConfig,
@@ -580,7 +669,8 @@ export async function setupDingTalkIngress(
         maxWallTimeMs,
         ...(signal ? { signal } : {}),
       }),
-    surface: surfaceSilentInvestigation,
+    surface: (message, text) =>
+      surfaceSilentInvestigation(message, text, cardLogger, createStreamer),
     auditStore: new DrizzleSilentInvestigationStore(db),
     logger,
     onSurfaced: (message) => memory.cooldown.markReplied(message.conversationId),
@@ -613,7 +703,16 @@ export async function setupDingTalkIngress(
 
   const commandRouter = new CommandRouter({
     isAdmin: (staffId) => configCenter.isAdmin(staffId),
-    stopRun: (conversationId) => runControl.stop(conversationId),
+    stopRun: (conversationId) => {
+      const stopped = runControl.stop(conversationId);
+      void memory.activationRegistry.close(conversationId).catch((error) => {
+        logger.warn(
+          { conversationId, error: errorText(error) },
+          'failed to close group activation on stop',
+        );
+      });
+      return stopped;
+    },
     steerRun: (conversationId, instruction) =>
       runControl.pushSteering(conversationId, instruction)
         ? '已收到实时引导指令，将在下一轮思考前注入执行上下文。'
@@ -621,7 +720,7 @@ export async function setupDingTalkIngress(
     retryLast: async (conversationId) => {
       const last = runControl.lastMessage(conversationId);
       if (!last) return 'none';
-      void handleIncoming(last);
+      void handleIncoming(last, { bypassDeliveryArbiter: true });
       return 'started';
     },
     resetConversation: async (message) => {
@@ -635,6 +734,14 @@ export async function setupDingTalkIngress(
         },
       });
       await memory.repository.clearMessages(conversation.id);
+      if (message.conversationType === '2') {
+        await memory.activationRegistry.close(message.conversationId).catch((error) => {
+          logger.warn(
+            { conversationId: message.conversationId, error: errorText(error) },
+            'failed to close group activation on reset',
+          );
+        });
+      }
     },
     status: () => {
       const llm = configCenter.getLLMConfig();
@@ -867,6 +974,7 @@ export async function setupDingTalkIngress(
       await configCenter.updateGroupPolicy(conversationId, {
         bystanderEnabled: !muted,
         proactiveReplyEnabled: !muted,
+        ...(muted ? { activationEnabled: false } : {}),
       });
     },
     recordFeedback: async (input) => {
@@ -1217,7 +1325,8 @@ export async function setupDingTalkIngress(
         .filter(Boolean)
         .join('\n');
     },
-    reply: replyTo,
+    reply: (message, text) =>
+      replyTo(message, text, false, { recordActivation: false }),
   });
 
   function refreshLoadMetrics(): void {
@@ -1361,6 +1470,7 @@ export async function setupDingTalkIngress(
   async function tryDeliverOverflowDocument(
     message: InboundMessage,
     fullAnswer: string,
+    deliveryLease?: MessageDeliveryLease,
   ): Promise<boolean> {
     if (!cardOverflowToDocument || !fullAnswer.trim()) return false;
     try {
@@ -1372,6 +1482,7 @@ export async function setupDingTalkIngress(
           content: fullAnswer,
         },
       );
+      if (deliveryLease && !(await deliveryLease.verify())) return false;
       const sent = await tools.mediaSender.send({
         conversationId: message.conversationId,
         conversationType: message.conversationType,
@@ -1399,23 +1510,55 @@ export async function setupDingTalkIngress(
     }
   }
 
+  async function acquireMessageDelivery(
+    message: InboundMessage,
+    source: 'stream' | 'dws',
+  ): Promise<
+    | { kind: 'not_required' }
+    | { kind: 'acquired'; lease: MessageDeliveryLease }
+    | { kind: 'suppressed' }
+    | { kind: 'unavailable' }
+  > {
+    if (message.conversationType !== '2') return { kind: 'not_required' };
+    const result = await memory.deliveryArbiter.acquire(message.messageId, source, {
+      waitMs: source === 'stream' ? 30_000 : 0,
+    });
+    if (result.kind === 'acquired') return { kind: 'acquired', lease: result.lease };
+    if (result.kind === 'delivered' || result.kind === 'busy') {
+      return { kind: 'suppressed' };
+    }
+    return { kind: 'unavailable' };
+  }
+
   async function runTurn(
     message: InboundMessage,
     run: BeginRunResult,
     proactive = false,
     startedStreamer?: CardStreamer,
+    deliveryLease?: MessageDeliveryLease,
   ): Promise<void> {
+    const activationGeneration = await captureGroupActivationGeneration(message);
     const mention = replyMention(message, proactive);
     const streamer = startedStreamer ?? createStreamer(message, { mention });
     const collector = new TraceCollector();
     const emit = makeEmit(collector, streamer);
-    if (!startedStreamer) await streamer.start();
+    let deliveredReplyText = '';
+    let notifiedReplyText = '';
+    if (!startedStreamer) {
+      if (deliveryLease && !(await deliveryLease.verify())) return;
+      await streamer.start();
+      if (streamer.isAvailable) await deliveryLease?.markDelivered();
+    }
     markQueued(streamer, run);
     try {
       await run.started;
       if (run.signal.aborted) {
         streamer.handle({ type: 'answer_delta', content: QUEUE_CANCELLED_TEXT });
         await streamer.finish();
+        const delivered =
+          streamer.isAvailable ||
+          (await deliverFallbackText(message, QUEUE_CANCELLED_TEXT, proactive, deliveryLease));
+        if (delivered) deliveredReplyText = QUEUE_CANCELLED_TEXT;
         return;
       }
 
@@ -1429,6 +1572,10 @@ export async function setupDingTalkIngress(
       if (run.signal.aborted) {
         streamer.handle({ type: 'answer_delta', content: QUEUE_CANCELLED_TEXT });
         await streamer.finish();
+        const delivered =
+          streamer.isAvailable ||
+          (await deliverFallbackText(message, QUEUE_CANCELLED_TEXT, proactive, deliveryLease));
+        if (delivered) deliveredReplyText = QUEUE_CANCELLED_TEXT;
         return;
       }
 
@@ -1469,7 +1616,14 @@ export async function setupDingTalkIngress(
             emit: trackingEmit,
             signal: fgSignal,
             proactive,
-            notify: async (text) => replyTo(effective, text, proactive),
+            notify: async (text) => {
+              if (deliveryLease && !(await deliveryLease.verify())) return;
+              const delivered = await replyTo(effective, text, proactive, {
+                recordActivation: false,
+                deliveryLease,
+              });
+              if (delivered) notifiedReplyText = text;
+            },
             ...(testcaseWorkspace ? { testcaseWorkspace } : {}),
             testcaseWorkspaceBinding,
           }),
@@ -1531,6 +1685,11 @@ export async function setupDingTalkIngress(
             ].join('\n'),
           });
           await streamer.finish();
+          const handoffText = streamer.fullAnswerText();
+          const delivered =
+            streamer.isAvailable ||
+            (await deliverFallbackText(effective, handoffText, proactive, deliveryLease));
+          if (delivered) deliveredReplyText = handoffText;
         },
       });
 
@@ -1540,24 +1699,42 @@ export async function setupDingTalkIngress(
 
       const result = outcome.result;
       await streamer.finish();
+      let delivered = streamer.isAvailable;
       const overflow = streamer.takeOverflowAnswer();
       if (overflow) {
         const sentAsDoc = await tryDeliverOverflowDocument(
           effective,
           streamer.fullAnswerText(),
+          deliveryLease,
         );
-        if (!sentAsDoc) {
-          await deliverFallbackText(effective, overflow, proactive);
+        if (
+          sentAsDoc ||
+          (await deliverFallbackText(effective, overflow, proactive, deliveryLease))
+        ) {
+          delivered = true;
         }
       }
       await recordTrace(collector, effective, result, proactive);
-      if (result && !streamer.isAvailable && result.answer) {
-        await deliverFallbackText(effective, result.answer, proactive);
+      if (
+        result &&
+        !streamer.isAvailable &&
+        result.answer &&
+        (await deliverFallbackText(effective, result.answer, proactive, deliveryLease))
+      ) {
+        delivered = true;
+      }
+      if (delivered || notifiedReplyText) {
+        deliveredReplyText =
+          streamer.fullAnswerText() || result?.answer || notifiedReplyText;
       }
     } catch (error) {
       if (run.signal.aborted) {
         streamer.handle({ type: 'answer_delta', content: QUEUE_CANCELLED_TEXT });
         await streamer.finish();
+        const delivered =
+          streamer.isAvailable ||
+          (await deliverFallbackText(message, QUEUE_CANCELLED_TEXT, proactive, deliveryLease));
+        if (delivered) deliveredReplyText = QUEUE_CANCELLED_TEXT;
         return;
       }
       logger.error(
@@ -1567,16 +1744,28 @@ export async function setupDingTalkIngress(
       streamer.handle({ type: 'error', message: FALLBACK_ERROR_TEXT });
       await streamer.finish();
       await recordTrace(collector, message, EMPTY_RESULT, proactive);
-      if (!streamer.isAvailable) {
-        await deliverFallbackText(message, FALLBACK_ERROR_TEXT, proactive);
-      }
+      const delivered =
+        streamer.isAvailable ||
+        (await deliverFallbackText(message, FALLBACK_ERROR_TEXT, proactive, deliveryLease));
+      if (delivered) deliveredReplyText = FALLBACK_ERROR_TEXT;
     } finally {
+      if (deliveredReplyText.trim() || notifiedReplyText.trim()) {
+        await deliveryLease?.markDelivered();
+        await recordGroupActivationReply(
+          message,
+          deliveredReplyText || notifiedReplyText,
+          activationGeneration,
+        );
+      }
       run.finish();
       refreshLoadMetrics();
     }
   }
 
-  async function handleIncoming(message: InboundMessage): Promise<void> {
+  async function handleIncoming(
+    message: InboundMessage,
+    options: { bypassDeliveryArbiter?: boolean } = {},
+  ): Promise<void> {
     if (message.conversationType === '2') {
       if (message.conversationTitle?.trim()) {
         void groupDirectory
@@ -1595,127 +1784,341 @@ export async function setupDingTalkIngress(
         }
       }
     }
-    if (message.mentionOnly) {
-      const resolved = resolveMentionOnlyMessage(
-        message,
-        memory.transcriptBuffer,
-      );
-      if (!resolved) {
+    const isCommandMessage =
+      !message.mentionOnly &&
+      (parseCommand(message.text) !== null || detectStopIntent(message.text));
+    if (message.conversationType === '2' && message.isAtBot && !isCommandMessage) {
+      try {
+        const generation = await memory.activationRegistry.captureGeneration(
+          message.conversationId,
+        );
+        const policy = await memory.policyProvider.getPolicy(
+          message.conversationId,
+        );
+        if (
+          isActivationEnabled(policy) &&
+          policy.bystanderEnabled &&
+          policy.proactiveReplyEnabled &&
+          !isQaModeActive(policy, Date.now())
+        ) {
+          await memory.activationRegistry.touch(
+            message.conversationId,
+            {
+              source: 'at',
+              senderNick: message.senderNick,
+              senderStaffId: message.senderStaffId,
+              expectedGeneration: generation,
+            },
+            policy.activationTtlSeconds,
+            policy.activationReplyWindowSeconds,
+          );
+        }
+      } catch (error) {
+        logger.warn(
+          { conversationId: message.conversationId, error: errorText(error) },
+          'failed to activate group from mention',
+        );
+      }
+    }
+    const delivery = options.bypassDeliveryArbiter
+      ? ({ kind: 'not_required' } as const)
+      : await acquireMessageDelivery(message, 'stream');
+    if (delivery.kind === 'suppressed') {
+      logger.info({ messageId: message.messageId }, 'stream message delivery already owned by another ingress');
+      return;
+    }
+    const deliveryLease = delivery.kind === 'acquired' ? delivery.lease : undefined;
+    try {
+      if (message.mentionOnly) {
+        const resolved = resolveMentionOnlyMessage(
+          message,
+          memory.transcriptBuffer,
+        );
+        if (!resolved) {
+          logger.info(
+            {
+              messageId: message.messageId,
+              conversationId: message.conversationId,
+              senderStaffId: message.senderStaffId,
+            },
+            'mention-only message without any context, replying fallback',
+          );
+          await replyTo(message, MENTION_ONLY_FALLBACK_REPLY, false, { deliveryLease });
+          return;
+        }
         logger.info(
           {
             messageId: message.messageId,
             conversationId: message.conversationId,
             senderStaffId: message.senderStaffId,
+            source: resolved.source,
+            ...(resolved.mergedFromMessageId
+              ? { mergedFromMessageId: resolved.mergedFromMessageId }
+              : {}),
           },
-          'mention-only message without any context, replying fallback',
+          'mention-only message resolved with context',
         );
-        await replyTo(message, MENTION_ONLY_FALLBACK_REPLY);
-        return;
+        message = resolved.message;
       }
-      logger.info(
-        {
-          messageId: message.messageId,
-          conversationId: message.conversationId,
-          senderStaffId: message.senderStaffId,
-          source: resolved.source,
-          ...(resolved.mergedFromMessageId
-            ? { mergedFromMessageId: resolved.mergedFromMessageId }
-            : {}),
-        },
-        'mention-only message resolved with context',
-      );
-      message = resolved.message;
-    }
-    if (await commandRouter.tryHandle(message)) return;
+      if (await commandRouter.tryHandle(
+        message,
+        deliveryLease ? () => deliveryLease.verify() : undefined,
+        deliveryLease ? async () => { await deliveryLease.markDelivered(); } : undefined,
+      )) return;
 
-    const run = runControl.begin(message);
-    runControl.remember(message);
-    refreshLoadMetrics();
-    try {
-      emotionReplier.mark(message);
-      const streamer = createStreamer(message, {
-        mention: replyMention(message),
-      });
-      await streamer.start();
-      if (shouldDivertForBackpressure(run, message, backpressureToBackground)) {
-        try {
-          const testcaseWorkspace = await snapshotTestcaseWorkspace(message);
-          await divertTurnToBackground(
-            message,
-            streamer,
-            backpressureDeps,
-            testcaseWorkspace,
-          );
-          return;
-        } catch (error) {
-          logger.warn(
-            { messageId: message.messageId, error: errorText(error) },
-            'backpressure divert failed, falling back to in-process queue',
-          );
-        }
-      }
-      await runTurn(message, run, false, streamer);
-    } finally {
-      run.finish();
+      const run = runControl.begin(message);
+      runControl.remember(message);
       refreshLoadMetrics();
-      void emotionReplier.clear(message);
+      try {
+        emotionReplier.mark(message);
+        const streamer = createStreamer(message, {
+          mention: replyMention(message),
+        });
+        if (deliveryLease && !(await deliveryLease.verify())) return;
+        await streamer.start();
+        if (streamer.isAvailable) await deliveryLease?.markDelivered();
+        if (shouldDivertForBackpressure(run, message, backpressureToBackground)) {
+          try {
+            const testcaseWorkspace = await snapshotTestcaseWorkspace(message);
+            await divertTurnToBackground(
+              message,
+              streamer,
+              backpressureDeps,
+              testcaseWorkspace,
+            );
+            return;
+          } catch (error) {
+            logger.warn(
+              { messageId: message.messageId, error: errorText(error) },
+              'backpressure divert failed, falling back to in-process queue',
+            );
+          }
+        }
+        await runTurn(message, run, false, streamer, deliveryLease);
+      } finally {
+        run.finish();
+        refreshLoadMetrics();
+        void emotionReplier.clear(message);
+      }
+    } finally {
+      await deliveryLease?.release();
     }
   }
 
   async function runProactiveTurn(
     message: InboundMessage,
     decision: BystanderEvaluationResult,
-  ): Promise<void> {
-    const run = runControl.begin(message);
-    refreshLoadMetrics();
-    let streamer: CardStreamer | null = null;
-    const collector = new TraceCollector();
+    options: {
+      mention?: string;
+      recordActivation?: boolean;
+      signal?: AbortSignal;
+      beforeDelivery?: () => Promise<boolean | 'stream_handled'>;
+      onDeliveryAttempt?: () => void;
+    } = {},
+  ): Promise<{ sent: boolean; text?: string; deliverySuppressed?: boolean; deliveryUnavailable?: boolean }> {
+    const activationGeneration =
+      options.recordActivation === false
+        ? undefined
+        : await captureGroupActivationGeneration(message);
+    const delivery = await acquireMessageDelivery(
+      message,
+      message.rawPayload.source === 'dws_event' ? 'dws' : 'stream',
+    );
+    if (delivery.kind === 'suppressed') {
+      return { sent: false, deliverySuppressed: true };
+    }
+    if (delivery.kind === 'unavailable') {
+      return { sent: false, deliveryUnavailable: true };
+    }
+    const deliveryLease = delivery.kind === 'acquired' ? delivery.lease : undefined;
+    let run: BeginRunResult;
     try {
-      streamer = createStreamer(message);
-      const emit = makeEmit(collector, streamer);
-      await streamer.start();
-      markQueued(streamer, run);
-      await run.started;
-      if (run.signal.aborted) {
-        streamer.handle({ type: 'answer_delta', content: QUEUE_CANCELLED_TEXT });
-        await streamer.finish();
-        return;
+      run = runControl.begin(message);
+    } catch (error) {
+      await deliveryLease?.release();
+      throw error;
+    }
+    refreshLoadMetrics();
+    const dwsStreamWatchAbort = new AbortController();
+    const executionSignal = AbortSignal.any(
+      options.signal
+        ? [run.signal, options.signal, dwsStreamWatchAbort.signal]
+        : [run.signal, dwsStreamWatchAbort.signal],
+    );
+    let streamWatchChecking = false;
+    const streamWatchTimer =
+      message.rawPayload.source === 'dws_event'
+        ? setInterval(() => {
+            if (streamWatchChecking || executionSignal.aborted) return;
+            streamWatchChecking = true;
+            void memory.activationGuard
+              .isStreamHandled(message.messageId)
+              .then((handled) => {
+                if (handled) dwsStreamWatchAbort.abort();
+              })
+              .catch(() => undefined)
+              .finally(() => {
+                streamWatchChecking = false;
+              });
+          }, 1_000)
+        : undefined;
+    streamWatchTimer?.unref?.();
+    const deferStreaming = decision.activation === true;
+    const bufferedEvents: AgentStreamEvent[] = [];
+    let streamer: CardStreamer | null = null;
+    let replyResult: { sent: boolean; text?: string; deliverySuppressed?: boolean; deliveryUnavailable?: boolean } = { sent: false };
+    let notifiedReplyText = '';
+    const collector = new TraceCollector();
+    const canDeliver = async (): Promise<boolean> => {
+      if (executionSignal.aborted) return false;
+      if (deliveryLease && !(await deliveryLease.verify())) return false;
+      if (
+        message.rawPayload.source === 'dws_event' &&
+        (await memory.activationGuard.isStreamHandled(message.messageId))
+      ) {
+        replyResult.deliverySuppressed = true;
+        return false;
       }
-      const result = await memory.harness.handleBystanderMessage(message, {
+      if (!options.beforeDelivery) return true;
+      const allowed = await options.beforeDelivery();
+      if (allowed === 'stream_handled') replyResult.deliverySuppressed = true;
+      return allowed === true;
+    };
+    const emit = (event: AgentStreamEvent): void => {
+      collector.handle(event);
+      recordStreamEventMetrics(metrics, event);
+      if (deferStreaming) {
+        bufferedEvents.push(event);
+      } else {
+        streamer?.handle(event);
+      }
+    };
+    const ensureStreamer = async (): Promise<CardStreamer> => {
+      if (streamer) return streamer;
+      if (!(await canDeliver())) throw new Error('message delivery is no longer owned');
+      options.onDeliveryAttempt?.();
+      streamer = createStreamer(
+        message,
+        options.mention ? { mention: options.mention } : undefined,
+      );
+      await streamer.start();
+      if (streamer.isAvailable) await deliveryLease?.markDelivered();
+      if (deferStreaming) {
+        for (const event of bufferedEvents) streamer.handle(event);
+      }
+      markQueued(streamer, run);
+      return streamer;
+    };
+    try {
+      if (!deferStreaming) await ensureStreamer();
+      await run.started;
+      if (options.signal?.aborted) return replyResult;
+      if (run.signal.aborted) {
+        if (!(await canDeliver())) return replyResult;
+        const activeStreamer = await ensureStreamer();
+        activeStreamer.handle({ type: 'answer_delta', content: QUEUE_CANCELLED_TEXT });
+        await activeStreamer.finish();
+        const delivered =
+          activeStreamer.isAvailable ||
+          (await deliverFallbackText(message, QUEUE_CANCELLED_TEXT, true, deliveryLease));
+        replyResult = {
+          sent: delivered,
+          ...(delivered ? { text: QUEUE_CANCELLED_TEXT } : {}),
+        };
+        return replyResult;
+      }
+      if (!(await canDeliver())) return replyResult;
+      const effectiveMessage =
+        decision.activation === true && message.quotedMessage
+          ? await enrichMessageInTurn(message, executionSignal)
+          : message;
+      const result = await memory.harness.handleBystanderMessage(
+        effectiveMessage,
+        {
         decision,
         emit,
-        signal: run.signal,
-        notify: async (text) => replyTo(message, text, true),
+        signal: executionSignal,
+        notify: async (text) => {
+          if (!(await canDeliver())) return;
+          options.onDeliveryAttempt?.();
+          const delivered = await replyTo(message, text, true, {
+            recordActivation: false,
+            deliveryLease,
+          });
+          if (delivered) notifiedReplyText = text;
+        },
       });
-      await streamer.finish();
-      const overflow = streamer.takeOverflowAnswer();
-      if (overflow) {
+      if (!(await canDeliver())) return replyResult;
+      const activeStreamer = await ensureStreamer();
+      await activeStreamer.finish();
+      let delivered = Boolean(notifiedReplyText);
+      if (activeStreamer.isAvailable && activeStreamer.fullAnswerText().trim()) {
+        delivered = true;
+      }
+      const overflow = activeStreamer.takeOverflowAnswer();
+      if (overflow && (await canDeliver())) {
         const sentAsDoc = await tryDeliverOverflowDocument(
           message,
-          streamer.fullAnswerText(),
+          activeStreamer.fullAnswerText(),
+          deliveryLease,
         );
-        if (!sentAsDoc) {
-          await sendSessionWebhook(message, overflow, cardLogger);
+        if (
+          sentAsDoc ||
+          (await deliverFallbackText(message, overflow, true, deliveryLease))
+        ) {
+          delivered = true;
         }
       }
       await recordTrace(collector, message, result, true);
-      if (result && !streamer.isAvailable && result.answer) {
-        await sendSessionWebhook(message, result.answer, cardLogger);
+      if (
+        result &&
+        !activeStreamer.isAvailable &&
+        result.answer &&
+        (await canDeliver()) &&
+        (await deliverFallbackText(message, result.answer, true, deliveryLease))
+      ) {
+        delivered = true;
       }
+      const answerText =
+        activeStreamer.fullAnswerText() || result?.answer || notifiedReplyText || '';
+      replyResult = {
+        sent: delivered && Boolean(answerText),
+        ...(delivered && answerText ? { text: answerText } : {}),
+        ...(replyResult.deliverySuppressed ? { deliverySuppressed: true } : {}),
+      };
+      return replyResult;
     } catch (error) {
+      if (options.signal?.aborted) return replyResult;
       logger.error(
         { messageId: message.messageId, error: errorText(error) },
         'proactive turn failed',
       );
-      streamer?.handle({ type: 'error', message: FALLBACK_ERROR_TEXT });
-      await streamer?.finish();
+      if (!(await canDeliver())) return replyResult;
+      const activeStreamer = await ensureStreamer();
+      activeStreamer.handle({ type: 'error', message: FALLBACK_ERROR_TEXT });
+      await activeStreamer.finish();
       await recordTrace(collector, message, EMPTY_RESULT, true);
-      if (!streamer || !streamer.isAvailable) {
-        await sendSessionWebhook(message, FALLBACK_ERROR_TEXT, cardLogger);
-      }
+      const delivered = activeStreamer.isAvailable
+        ? true
+        : await deliverFallbackText(message, FALLBACK_ERROR_TEXT, true, deliveryLease);
+      replyResult = {
+        sent: delivered,
+        ...(delivered ? { text: FALLBACK_ERROR_TEXT } : {}),
+      };
+      return replyResult;
     } finally {
+      if (streamWatchTimer) clearInterval(streamWatchTimer);
+      if (replyResult.sent) await deliveryLease?.markDelivered();
+      if (options.recordActivation !== false && replyResult.sent) {
+        await recordGroupActivationReply(
+          message,
+          replyResult.text ?? FALLBACK_ERROR_TEXT,
+          activationGeneration,
+        );
+      }
       run.finish();
       refreshLoadMetrics();
+      await deliveryLease?.release();
     }
   }
 
@@ -1739,7 +2142,7 @@ export async function setupDingTalkIngress(
       }
       void (async () => {
         await replyTo(last, 'DWS 授权已恢复，正在继续刚才的问题…');
-        await handleIncoming(last);
+        await handleIncoming(last, { bypassDeliveryArbiter: true });
       })().catch((error) =>
         logger.warn(
           { conversationId: entry.conversationId, error: errorText(error) },
@@ -1794,7 +2197,7 @@ export async function setupDingTalkIngress(
           continue;
         }
         await replyTo(last, '本人 DWS 授权已完成，正在继续刚才的问题…');
-        await handleIncoming(last);
+        await handleIncoming(last, { bypassDeliveryArbiter: true });
       }
     })().catch((error) =>
       logger.warn({ staffId, error: errorText(error) }, 'personal dws resume failed'),
@@ -1866,10 +2269,99 @@ export async function setupDingTalkIngress(
       );
     }
     if (parseCommand(message.text)) {
-      await commandRouter.tryHandle(message);
+      const delivery = await acquireMessageDelivery(message, 'dws');
+      if (delivery.kind === 'suppressed') return;
+      const commandLease = delivery.kind === 'acquired' ? delivery.lease : undefined;
+      try {
+        await commandRouter.tryHandle(
+          message,
+          commandLease ? () => commandLease.verify() : undefined,
+          commandLease ? async () => { await commandLease.markDelivered(); } : undefined,
+        );
+      } finally {
+        await commandLease?.release();
+      }
       return;
     }
-    const groupPolicy = await memory.policyProvider.getPolicy(
+    let groupPolicy = await memory.policyProvider.getPolicy(
+      message.conversationId,
+    );
+    const activationResult = await memory.activationCoordinator.handle(
+      { message, policy: groupPolicy },
+      async (
+        activationMessage,
+        verdict,
+        _activation,
+        signal,
+        markDeliveryAttempt,
+        resolvedStaffId,
+      ) => {
+        const staffId =
+          resolvedStaffId !== undefined
+            ? resolvedStaffId
+            : await whitelist
+                .resolveStaffId(
+                  activationMessage.senderStaffId,
+                  activationMessage.senderNick,
+                  isDwsEventMessage(activationMessage) ? 'openId' : 'staffId',
+                )
+                .catch(() => null);
+        const deliveryMessage = staffId
+          ? { ...activationMessage, cardDeliverUserId: staffId }
+          : activationMessage;
+        const decision: BystanderEvaluationResult = {
+          action: 'PROACTIVE_REPLY',
+          confidence: verdict.confidence,
+          triggerReason: 'UNANSWERED_QUESTION',
+          extractedQuery: activationMessage.text,
+          rationale: `activation judge: ${verdict.reason}`,
+          activation: true,
+        };
+        const nick = activationMessage.senderNick.replace(/[\r\n]/gu, ' ').trim();
+        return runProactiveTurn(deliveryMessage, decision, {
+          ...(nick ? { mention: `@${nick}\n` } : {}),
+          recordActivation: false,
+          signal,
+          onDeliveryAttempt: markDeliveryAttempt,
+          beforeDelivery: async () => {
+            const policy = await memory.policyProvider.getPolicy(
+              activationMessage.conversationId,
+            );
+            if (
+              !isActivationEnabled(policy) ||
+              !policy.bystanderEnabled ||
+              !policy.proactiveReplyEnabled ||
+              isQaModeActive(policy, Date.now())
+            ) {
+              return false;
+            }
+            if (await memory.activationGuard.isStreamHandled(
+              activationMessage.messageId,
+            )) {
+              return 'stream_handled';
+            }
+            return true;
+          },
+        });
+      },
+    );
+    if (activationResult.handled) {
+      metrics.inc('group_activation_messages_total', {
+        result: activationResult.reason,
+      });
+      logger.info(
+        {
+          messageId: message.messageId,
+          conversationId: message.conversationId,
+          result: activationResult.reason,
+          confidence: activationResult.verdict?.confidence,
+          intent: activationResult.verdict?.intent,
+        },
+        'group activation handling finished',
+      );
+      return;
+    }
+    groupPolicy = await memory.policyProvider.getPolicy(
       message.conversationId,
     );
     let decision: BystanderEvaluationResult;
@@ -1914,7 +2406,7 @@ export async function setupDingTalkIngress(
     transcriptBuffer: memory.transcriptBuffer,
     ...(sharedState ? { dedupeStore: sharedState } : {}),
     whitelist,
-    handler: handleIncoming,
+    handler: (message: InboundMessage) => handleIncoming(message),
     cardActionHandler: async (action: CardActionEvent) => {
       const allowed = await whitelist.isStaffAllowed(
         action.userId ?? '',
@@ -1996,6 +2488,9 @@ export async function setupDingTalkIngress(
       await commandRouter.tryHandle(message);
     },
     bystanderHandler: handleBystanderMessage,
+    claimMessage: (messageId: string) => memory.activationGuard.claimMessageId(messageId),
+    markStreamHandled: (messageId: string) =>
+      memory.activationGuard.markStreamHandled(messageId),
   });
 
   const startGateway = async (): Promise<void> => {
@@ -2052,7 +2547,9 @@ export async function setupDingTalkIngress(
     const ids = new Set(parseList(process.env.BYSTANDER_LISTEN_GROUPS));
     try {
       for (const policy of await configCenter.listGroupPolicies()) {
-        if (policy.bystanderEnabled) ids.add(policy.conversationId);
+        if (policy.bystanderEnabled) {
+          ids.add(policy.conversationId);
+        }
       }
     } catch (error) {
       logger.warn(
@@ -2061,6 +2558,27 @@ export async function setupDingTalkIngress(
       );
     }
     bystanderListener?.setAllowedConversations(ids);
+  };
+
+  const subscribeActivationPolicyLifecycle = (): void => {
+    if (bystanderPolicySubscribed) return;
+    bystanderPolicySubscribed = true;
+    const onPolicyChanged = (event: ConfigChangeEvent): void => {
+      void refreshBystanderListenGroups();
+      void closeDeactivatedGroupActivations(event, {
+        configCenter,
+        activationRegistry: memory.activationRegistry,
+        knownConversationIds: () => bystanderListener?.allowedConversations ?? [],
+        logger,
+      }).catch((error) =>
+        logger.warn(
+          { error: errorText(error) },
+          'failed to reconcile group activation policy',
+        ),
+      );
+    };
+    configCenter.on('groupPolicy:changed', onPolicyChanged);
+    configCenter.on('defaultBystanderPolicy:changed', onPolicyChanged);
   };
 
   const startBystanderListener = async (): Promise<void> => {
@@ -2089,7 +2607,10 @@ export async function setupDingTalkIngress(
             },
           }
         : {}),
-      shouldIgnore: (messageId) => gateway?.hasSeen(messageId) === true,
+      shouldIgnore: async (messageId) =>
+        gateway?.hasSeen(messageId) === true ||
+        (await memory.activationGuard.isStreamHandled(messageId)),
+      claimMessage: (messageId: string) => memory.activationGuard.claimMessageId(messageId),
       isSenderAllowed: (message) =>
         whitelist.isOpenIdAllowed(message.senderStaffId, message.senderNick),
       ignoreSenders: [
@@ -2118,14 +2639,6 @@ export async function setupDingTalkIngress(
       );
       bystanderListenTimer.unref?.();
     }
-    if (!bystanderPolicySubscribed) {
-      bystanderPolicySubscribed = true;
-      const onPolicyChanged = (): void => {
-        void refreshBystanderListenGroups();
-      };
-      configCenter.on('groupPolicy:changed', onPolicyChanged);
-      configCenter.on('defaultBystanderPolicy:changed', onPolicyChanged);
-    }
   };
 
   const stopBystanderListener = (): void => {
@@ -2139,6 +2652,7 @@ export async function setupDingTalkIngress(
 
   // 空载时也要写入并发 gauge，否则监控无法区分「0 在途」与「没有数据」
   refreshLoadMetrics();
+  subscribeActivationPolicyLifecycle();
 
   return {
     createStreamer,

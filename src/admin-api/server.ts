@@ -5,6 +5,8 @@ import { HTTPException } from 'hono/http-exception';
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
 import type { DynamicConfigCenter } from '../config/DynamicConfigCenter.js';
+import type { GroupActivationRegistry } from '../bystander/GroupActivationRegistry.js';
+import type { ActivationDecisionLog } from '../bystander/ActivationDecisionLog.js';
 import type {
   GroupDirectory,
   LlmSandboxTestResult,
@@ -86,6 +88,10 @@ export interface AdminApiOptions {
   groups: GroupDirectory;
   /** 当前已订阅旁听长连接的群 */
   listeningGroups?: () => Iterable<string>;
+  /** 群激活运行态查询与手动关闭端口 */
+  activationRegistry?: Pick<GroupActivationRegistry, 'getActive' | 'close'>;
+  /** 最近群激活/影子判定记录 */
+  activationDecisions?: Pick<ActivationDecisionLog, 'list'>;
   mcp: {
     status(): McpServerStatusView[];
     applyServers(servers: EnterpriseMcpServerConfig[]): Promise<unknown>;
@@ -395,6 +401,12 @@ export function createAdminApp(options: AdminApiOptions): Hono {
       groups: options.groups,
       ...(options.listeningGroups
         ? { listeningGroups: options.listeningGroups }
+        : {}),
+      ...(options.activationRegistry
+        ? { activationRegistry: options.activationRegistry }
+        : {}),
+      ...(options.activationDecisions
+        ? { activationDecisions: options.activationDecisions }
         : {}),
       mcpStatus: () => options.mcp.status(),
       ...(options.llmTester ? { llmTester: options.llmTester } : {}),

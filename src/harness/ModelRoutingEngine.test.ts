@@ -85,6 +85,26 @@ describe('ModelRoutingEngine', () => {
     ).toBe('proactive');
   });
 
+  it('群激活定向回复跳过 proactive 模型，与正常@回复保持一致', async () => {
+    const engine = new ModelRoutingEngine({
+      fallback: engineNamed('fallback'),
+      engineForRole: (role) => engineNamed(role),
+      isAdmin: (staffId) => staffId === 'admin-1',
+    });
+    expect(
+      await answerFor(
+        engine,
+        context({ proactive: true, activation: true, senderStaffId: 'staff-9' }),
+      ),
+    ).toBe('fallback');
+    expect(
+      await answerFor(
+        engine,
+        context({ proactive: true, activation: true, senderStaffId: 'admin-1' }),
+      ),
+    ).toBe('admin');
+  });
+
   it('管理员单聊切到 admin 角色，普通员工不切', async () => {
     const engine = new ModelRoutingEngine({
       fallback: engineNamed('fallback'),

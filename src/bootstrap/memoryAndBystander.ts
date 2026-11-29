@@ -1,4 +1,9 @@
 import type { MetricsRegistry } from '../admin-api/metrics.js';
+import { ActivationCoordinator } from '../bystander/ActivationCoordinator.js';
+import { ActivationDecisionLog } from '../bystander/ActivationDecisionLog.js';
+import { ActivationGuard } from '../bystander/ActivationGuard.js';
+import { ActivationJudge } from '../bystander/ActivationJudge.js';
+import { GroupActivationRegistry } from '../bystander/GroupActivationRegistry.js';
 import { parseModelPricing } from '../billing/ModelPricing.js';
 import { UsageGuard } from '../billing/UsageGuard.js';
 import type { BackgroundUsageRecorder } from '../billing/backgroundUsage.js';
@@ -11,6 +16,7 @@ import {
 } from '../bystander/BystanderTriageEngine.js';
 import { CooldownLimiter } from '../bystander/CooldownLimiter.js';
 import { GroupTranscriptBuffer } from '../bystander/GroupTranscriptBuffer.js';
+import { MessageDeliveryArbiter } from '../bystander/MessageDeliveryArbiter.js';
 import type { GroupTranscriptArchive } from '../bystander/GroupTranscriptArchive.js';
 import { ClusterStateSync } from '../cluster/ClusterStateSync.js';
 import type { SharedStateStore } from '../cluster/SharedStateStore.js';
@@ -63,6 +69,7 @@ import { groupMemberSubjectKey } from '../types/bystander-and-memory.js';
 import type { IToolProvider } from '../types/core.js';
 import type { GlossaryService } from '../glossary/GlossaryService.js';
 import type { GlossaryCandidateService } from '../glossary/GlossaryCandidateService.js';
+import type { WhitelistService } from '../whitelist/WhitelistService.js';
 import type { AgentRuntimesContext } from './agentRuntimes.js';
 import type { WorkspaceAndExtensionsContext } from './workspaceAndExtensions.js';
 import { envCount, envEnabled, envSeconds, errorText } from './envHelpers.js';
@@ -83,6 +90,7 @@ export interface MemoryAndBystanderDeps {
   runtimes: AgentRuntimesContext;
   extensions: WorkspaceAndExtensionsContext;
   testcaseWorkspaces: TestcaseWorkspaceService;
+  whitelist: Pick<WhitelistService, 'resolveStaffId'>;
 }
 
 export interface MemoryAndBystanderContext {
@@ -95,6 +103,12 @@ export interface MemoryAndBystanderContext {
   transcriptBuffer: GroupTranscriptBuffer;
   policyProvider: BystanderPolicyProvider;
   triage: BystanderTriageEngine;
+  activationRegistry: GroupActivationRegistry;
+  activationGuard: ActivationGuard;
+  activationJudge: ActivationJudge;
+  activationCoordinator: ActivationCoordinator;
+  activationDecisionLog: ActivationDecisionLog;
+  deliveryArbiter: MessageDeliveryArbiter;
   personaRef: PersonaInput;
   personaResolver: PersonaResolver;
   personSettings: PersonSettingsService;
@@ -127,6 +141,7 @@ export async function setupMemoryAndBystander(
     runtimes,
     extensions,
     testcaseWorkspaces,
+    whitelist,
   } = deps;
   const memoryConfig = configCenter.getMemoryConfig();
   const bystanderConfig = configCenter.getBystanderConfig();
@@ -223,6 +238,71 @@ export async function setupMemoryAndBystander(
     }),
     debounceMs: bystanderConfig.debounceMs,
     logger,
+  });
+  const activationRegistry = new GroupActivationRegistry({
+    ...(sharedState ? { sharedState } : {}),
+    ttlSeconds: bystanderConfig.activationTtlSeconds,
+    logger,
+  });
+  const activationDecisionLog = new ActivationDecisionLog();
+  const activationJudge = new ActivationJudge({
+    model: (role) => runtimes.roleModelRefs[role].current,
+    botName: () => configCenter.getLLMConfig().persona.name,
+    logger,
+    onUsage: recordBackgroundUsage,
+  });
+  const activationGuard = new ActivationGuard({
+    ...(sharedState ? { sharedState } : {}),
+    registry: activationRegistry,
+    logger,
+    onEvent: (event) => {
+      metrics.inc('group_activation_guard_events_total', {
+        type: event.type,
+      });
+    },
+  });
+  const deliveryArbiter = new MessageDeliveryArbiter({
+    ...(sharedState ? { sharedState } : {}),
+    logger,
+  });
+  const activationCoordinator = new ActivationCoordinator({
+    registry: activationRegistry,
+    guard: activationGuard,
+    judge: activationJudge,
+    buffer: transcriptBuffer,
+    logger,
+    isBotSender: (message) => {
+      const robotCode = configCenter.getDingTalkConfig().robotCode;
+      return (
+        Boolean(robotCode) &&
+        (message.senderStaffId === robotCode ||
+          String(message.rawPayload.senderStaffId ?? '') === robotCode)
+      );
+    },
+    refreshPolicy: (conversationId) => policyProvider.getPolicy(conversationId),
+    resolveStaffId: (message) =>
+      whitelist.resolveStaffId(
+        message.senderStaffId,
+        message.senderNick,
+        message.rawPayload.source === 'dws_event' ? 'openId' : 'staffId',
+      ),
+    onVerdict: ({ verdict, threshold }) => {
+      metrics.inc('group_activation_verdicts_total', {
+        directed: String(verdict.directed),
+        needs_reply: String(verdict.needsReply),
+        accepted: String(
+          verdict.directed &&
+            verdict.needsReply &&
+            verdict.confidence >= threshold,
+        ),
+      });
+    },
+    onReply: () => {
+      metrics.inc('group_activation_replies_total');
+    },
+    onOutcome: (record) => {
+      activationDecisionLog.record(record);
+    },
   });
   const hierarchicalMemory = new HierarchicalMemoryManager({
     summaryStore: memoryStore,
@@ -523,6 +603,12 @@ export async function setupMemoryAndBystander(
     transcriptBuffer,
     policyProvider,
     triage,
+    activationRegistry,
+    activationGuard,
+    activationJudge,
+    activationCoordinator,
+    activationDecisionLog,
+    deliveryArbiter,
     personaRef,
     personaResolver,
     personSettings,
