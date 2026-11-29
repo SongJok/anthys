@@ -71,6 +71,13 @@
       "when": 1795866822855,
       "tag": "0009_group_activation_policy",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1795918352000,
+      "tag": "0010_default_activation_full_group_capability",
+      "breakpoints": true
     }
   ]
 }

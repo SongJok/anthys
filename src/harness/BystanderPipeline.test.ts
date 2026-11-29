@@ -181,10 +181,12 @@ function groupPayload(
   });
 }
 
-function scriptedEngine(calls: Array<{ messages: unknown[] }>): AgentEngine {
+function scriptedEngine(
+  calls: Array<{ messages: unknown[]; context?: unknown }>,
+): AgentEngine {
   return {
     async run(input) {
-      calls.push({ messages: input.messages });
+      calls.push({ messages: input.messages, context: input.context });
       input.emit({ type: 'answer_delta', content: '已定位到根因' });
       input.emit({
         type: 'completed',
@@ -708,5 +710,53 @@ describe('群聊旁听与非 @ 自主回复主链路', () => {
       senderNick: '李四',
       conversationType: '2',
     });
+  });
+
+  it('handleBystanderMessage 处理 qaModeDirective 时透传上下文标志并保留原话', async () => {
+    const buffer = new GroupTranscriptBuffer();
+    const calls: Array<{ messages: unknown[]; context?: unknown }> = [];
+    const { harness } = createHarness(
+      scriptedEngine(calls),
+      buffer,
+      new BystanderTriageEngine({
+        buffer,
+        classifier: new HeuristicBystanderClassifier(),
+        debounceMs: 0,
+        now: () => BASE_TIME,
+      }),
+    );
+
+    await harness.handleBystanderMessage(
+      {
+        messageId: 'm-qa-dir',
+        conversationId: 'cid-group',
+        conversationType: '2',
+        senderStaffId: 'staff-wang',
+        senderNick: '王五',
+        isAtBot: false,
+        text: '开启答疑模式',
+        rawPayload: {},
+        timestamp: BASE_TIME,
+      },
+      {
+        decision: {
+          action: 'PROACTIVE_REPLY',
+          triggerReason: 'UNANSWERED_QUESTION',
+          confidence: 0.96,
+          extractedQuery: '开启答疑模式',
+          rationale: 'L1: directive',
+          qaModeDirective: true,
+        },
+        emit: () => undefined,
+      },
+    );
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.context).toMatchObject({
+      proactive: true,
+      qaModeDirective: true,
+    });
+    const messages = calls[0]?.messages as Array<{ role: string; content: string }>;
+    expect(messages.at(-1)?.content).toContain('王五：开启答疑模式');
   });
 });

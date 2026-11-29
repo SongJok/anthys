@@ -2053,4 +2053,38 @@ describe('群激活运行态与全局默认策略接口', () => {
       audits.filter((item) => item.actionType === 'UPDATE_GROUP_POLICY').length,
     ).toBeGreaterThanOrEqual(2);
   });
+
+  it('POST /groups/sync-directory 同步目录后触发 onGroupDirectorySynced 回调', async () => {
+    let syncedCount = 0;
+    const syncApp = createAdminApp({
+      configCenter: ctx.center,
+      traces: ctx.traces,
+      groups: {
+        listGroups: async () => [],
+        syncFromDws: async () => ({
+          total: 2,
+          created: 1,
+          updated: 1,
+          unchanged: 0,
+          withBots: 2,
+          syncedAt: new Date().toISOString(),
+        }),
+      },
+      onGroupDirectorySynced: () => {
+        syncedCount += 1;
+      },
+      mcp: {
+        status: () => [],
+        applyServers: async () => undefined,
+      },
+    });
+
+    const res = await syncApp.request('/api/v1/admin/groups/sync-directory', {
+      method: 'POST',
+      headers: headers(),
+      body: JSON.stringify({ includeBots: true }),
+    });
+    expect(res.status).toBe(200);
+    expect(syncedCount).toBe(1);
+  });
 });

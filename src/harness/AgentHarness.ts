@@ -570,6 +570,7 @@ export class AgentHarness {
       isQaModeActive(policyConfig, this.now());
     const activationDirected =
       handle.decision.activation === true && !qaModeActive;
+    const qaModeDirective = handle.decision.qaModeDirective === true;
 
     let messages: ReturnType<typeof assembler.build>;
     if (qaModeActive) {
@@ -620,6 +621,30 @@ export class AgentHarness {
               extraSystemPrompt:
                 '群成员正在激活窗口内直接与你对话，请像延续当前问答一样自然回复。',
             }),
+        groupChat: true,
+        userSpeaker: message.senderNick,
+      });
+    } else if (qaModeDirective) {
+      const directiveExtraPrompt = await this.buildExtraSystemPrompt(
+        message,
+        message.text.trim(),
+        false,
+        personKey,
+        testcaseWorkspace,
+      );
+      const directiveInstruction =
+        '群成员发出了明确的答疑模式开关指令，请直接调用 group_qa_mode 工具执行并在正文向群成员宣布结果。';
+      messages = assembler.build({
+        persona,
+        history,
+        windowMessages: this.historyWindow(message.conversationType),
+        conversationKey: conversation.id,
+        userText: message.text.trim(),
+        now: this.now,
+        memoryContext,
+        extraSystemPrompt: directiveExtraPrompt
+          ? `${directiveInstruction}\n${directiveExtraPrompt}`
+          : directiveInstruction,
         groupChat: true,
         userSpeaker: message.senderNick,
       });
@@ -691,6 +716,7 @@ export class AgentHarness {
         now: this.now,
         proactive: true,
         ...(qaModeActive ? { qaMode: true } : {}),
+        ...(qaModeDirective ? { qaModeDirective: true } : {}),
         ...(activationDirected ? { activation: true } : {}),
         ...(testcaseWorkspaceBinding.current
           ? { workspaceId: testcaseWorkspaceBinding.current.workspaceId }

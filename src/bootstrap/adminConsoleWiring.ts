@@ -123,6 +123,7 @@ export interface AdminConsoleWiringDeps {
   groupModelRoutes: GroupModelRouteService;
   isStreamConnected: () => boolean;
   getAllowedListenConversations: () => Iterable<string>;
+  onGroupDirectorySynced?: () => void | Promise<void>;
   resolveEmployeeDisplayName: (
     staffId: string | undefined,
   ) => Promise<string | undefined>;
@@ -164,6 +165,7 @@ export function startConfiguredAdminServer(
     groupModelRoutes,
     isStreamConnected,
     getAllowedListenConversations,
+    onGroupDirectorySynced,
     resolveEmployeeDisplayName,
     createStreamer,
     recordTrace,
@@ -260,6 +262,7 @@ export function startConfiguredAdminServer(
     traces: traceStore,
     groups: groupDirectory,
     listeningGroups: getAllowedListenConversations,
+    ...(onGroupDirectorySynced ? { onGroupDirectorySynced } : {}),
     activationRegistry: memory.activationRegistry,
     activationDecisions: memory.activationDecisionLog,
     glossary: tools.glossary,

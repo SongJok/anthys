@@ -1392,3 +1392,4 @@ git diff --check：无空白错误
 | 群指令自然退场 | 群内 `/stop` 与 `/reset` 自动关闭当前群激活窗口 | `src/bootstrap/dingtalkIngress.activation.test.ts` |
 | 多机器人名称与热更配置 | `ActivationJudge` 注入实时机器人名称与区分点名其他机器人/成员的系统约束；`memoryAndBystander` 每次动态读取 `robotCode` | `src/bystander/ActivationJudge.test.ts` |
 | 影子模式与线上排障日志 | 新增 `ActivationDecisionLog`（每群最新 20 条 / 最多 200 群 LRU）；`ActivationCoordinator` 上报实质判定结果并在 `GET /groups/:cid/activation`、Web Console `激活详情` 弹窗与 `admin_list_groups(conversationId)` 展示 | `src/bystander/ActivationDecisionLog.test.ts`、`src/admin-api/routes.test.ts`、`src/tools/admin/AdminChatOps.test.ts` |
+| 激活态免 `@` 开启/关闭答疑模式 | `isAutoApprovedWriteTool` 对 `group_qa_mode` 放行 `@`、激活（`activation`）与答疑（`qaMode`）回合，保持普通非激活旁听需确认；`runProactiveTurn` 追踪本轮自启 `group_qa_mode` 以正常发出公告卡片；判官提示支持模式切换请求 | `src/bootstrap/bootstrap.test.ts`、`src/bystander/ActivationJudge.test.ts`、`src/bootstrap/dingtalkIngress.activation.test.ts` |

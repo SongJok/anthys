@@ -151,6 +151,54 @@ export interface ToolsAndGovernanceContext {
   retentionService: DataRetentionService;
 }
 
+/** 判定写入类工具是否在当前上下文免二次确认（保持普通非激活旁听的确认保护） */
+export function isAutoApprovedWriteTool(
+  request: Pick<ToolApprovalRequest, 'toolName' | 'source'>,
+  risk: 'read' | 'write' | 'destructive',
+  context: Pick<
+    ExecutionContext,
+    'conversationType' | 'proactive' | 'activation' | 'qaMode' | 'qaModeDirective'
+  >,
+): boolean {
+  if (request.toolName === 'glossary_candidate_submit') return true;
+  if (request.source === 'testcase-workspace') return true;
+  // 产物生成与投递仅写入受控工作区或发往当前会话，是回答的预期输出通道，免二次确认
+  if (
+    request.toolName === 'deliver_artifact' ||
+    request.toolName === 'artifact_generate'
+  ) {
+    return true;
+  }
+  if (
+    risk === 'write' &&
+    context.conversationType === '2' &&
+    request.toolName === 'group_qa_mode' &&
+    (!context.proactive ||
+      context.activation === true ||
+      context.qaMode === true ||
+      context.qaModeDirective === true)
+  ) {
+    return true;
+  }
+  if (
+    !context.proactive &&
+    risk === 'write' &&
+    ((context.conversationType === '1' &&
+      (request.source === 'personal-assistant' ||
+        request.source === 'personal-memory' ||
+        request.toolName === 'personal_reminder_manage' ||
+        request.toolName === 'personal_report_manage')) ||
+      (context.conversationType === '2' &&
+        (request.toolName === 'group_schedule_manage' ||
+          request.toolName === 'group_memory_save' ||
+          request.toolName === 'group_member_memory_save' ||
+          request.toolName === 'group_member_memory_forget')))
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /** 初始化工具注册表、DWS 鉴权、审批闸门、多模态附件与数据治理保留策略 */
 export async function setupToolsAndGovernance(
   deps: ToolsAndGovernanceDeps,
@@ -247,34 +295,7 @@ export async function setupToolsAndGovernance(
       ...(request.risk ? { risk: request.risk } : {}),
       ...(request.source ? { source: request.source } : {}),
     });
-    if (request.toolName === 'glossary_candidate_submit') {
-      return { approved: true };
-    }
-    if (request.source === 'testcase-workspace') {
-      return { approved: true };
-    }
-    // 产物生成与投递仅写入受控工作区或发往当前会话，是回答的预期输出通道，免二次确认
-    if (
-      request.toolName === 'deliver_artifact' ||
-      request.toolName === 'artifact_generate'
-    ) {
-      return { approved: true };
-    }
-    if (
-      !context.proactive &&
-      risk === 'write' &&
-      ((context.conversationType === '1' &&
-        (request.source === 'personal-assistant' ||
-          request.source === 'personal-memory' ||
-          request.toolName === 'personal_reminder_manage' ||
-          request.toolName === 'personal_report_manage')) ||
-        (context.conversationType === '2' &&
-          (request.toolName === 'group_schedule_manage' ||
-            request.toolName === 'group_qa_mode' ||
-            request.toolName === 'group_memory_save' ||
-            request.toolName === 'group_member_memory_save' ||
-            request.toolName === 'group_member_memory_forget')))
-    ) {
+    if (isAutoApprovedWriteTool(request, risk, context)) {
       return { approved: true };
     }
     const dwsWrite = request.source === 'dws' && risk !== 'read';

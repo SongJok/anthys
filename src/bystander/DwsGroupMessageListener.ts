@@ -375,12 +375,28 @@ export class DwsGroupMessageListener {
     const added = [...next].filter((id) => !this.allowed.has(id));
     const removed = [...this.allowed].filter((id) => !next.has(id));
     this.allowed = next;
+    for (const id of added) {
+      this.reportedUnlistened.delete(id);
+    }
     if (added.length > 0 || removed.length > 0) {
       this.logger?.info(
         { count: next.size, added, removed },
         'dws group listen allowlist updated',
       );
     }
+  }
+
+  /** 对已在 Stream 建连/发消息或刚被 @ 的群立即补充订阅，避免等待轮询间隔 */
+  public addAllowedConversation(id: string): boolean {
+    const trimmed = id.trim();
+    if (!trimmed || this.allowed.has(trimmed)) return false;
+    this.allowed.add(trimmed);
+    this.reportedUnlistened.delete(trimmed);
+    this.logger?.info(
+      { count: this.allowed.size, added: [trimmed], removed: [] },
+      'dws group listen allowlist updated',
+    );
+    return true;
   }
 
   public get isRunning(): boolean {

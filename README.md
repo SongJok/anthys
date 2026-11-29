@@ -810,7 +810,7 @@ ReAct 循环内置看门狗（`src/watchdog/RunWatchdog.ts`），只观察不执
 
 **群 `@` 激活连续对话与答疑模式**：
 
-- **答疑模式优先级最高**：群内可通过工具 `group_qa_mode` / `group_qa_mode_status`（或群策略）开启限时答疑模式；有效期内群激活分支让路，群内非 `@` 提问直接按正常问答链路/默认模型处理。
+- **答疑模式优先级最高**：群内可通过工具 `group_qa_mode` / `group_qa_mode_status`（或群策略）开启限时答疑模式（既支持 `@` 机器人开启，也支持在群激活窗口内直接不 `@` 发起开启并播报公告卡片）；有效期内群激活分支让路，群内非 `@` 提问直接按正常问答链路/默认模型处理。
 - **消息指向判官（ActivationJudge）**：开启 `activationEnabled` 的群在 `@` 后进入滑动窗口（默认 5 分钟，可在 `/stop`、`停止`、`/reset` 或策略关闭时自动关闭）。窗口内收到非 `@` 消息时，先结合最近群聊、当前机器人名称（避免点名其他同事或同群其他机器人误响应）与 `quotedMessage` 引用原文判断「是否在向当前机器人说话」。
 - **并发与投递仲裁**：DWS 与 Stream 共用 `MessageDeliveryArbiter` 与 `ActivationGuard` 原子领取和投递租约，包含回复互斥锁、提交前答疑/策略复核、`context_moved` 上下文变化抑制、超长文档导出前租约二次校验与判官连续失败熔断；多实例模式下写入 `cluster_shared_state`。
 - **影子模式与排障日志**：`activationShadowMode=true` 时只跑判官并记录命中结果，不发送激活回复而继续回退原旁听判定；`ActivationDecisionLog` 按群保留最新 20 条判定详情，可在控制台「激活详情」弹窗与 ChatOps `admin_list_groups(conversationId)` 中直接排查。

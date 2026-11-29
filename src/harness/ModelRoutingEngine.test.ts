@@ -103,6 +103,16 @@ describe('ModelRoutingEngine', () => {
         context({ proactive: true, activation: true, senderStaffId: 'admin-1' }),
       ),
     ).toBe('admin');
+    expect(
+      await answerFor(
+        engine,
+        context({
+          proactive: true,
+          qaModeDirective: true,
+          senderStaffId: 'staff-9',
+        }),
+      ),
+    ).toBe('fallback');
   });
 
   it('管理员单聊切到 admin 角色，普通员工不切', async () => {

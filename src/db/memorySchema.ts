@@ -137,13 +137,13 @@ export const bystanderPolicies = pgTable('bystander_policies', {
   qaModeExpiresAt: bigint('qa_mode_expires_at', { mode: 'number' })
     .notNull()
     .default(0),
-  activationEnabled: boolean('activation_enabled').notNull().default(false),
+  activationEnabled: boolean('activation_enabled').notNull().default(true),
   activationTtlSeconds: integer('activation_ttl_seconds').notNull().default(300),
   activationConfidence: real('activation_confidence').notNull().default(0.7),
   activationDebounceMs: integer('activation_debounce_ms').notNull().default(1_500),
   activationJudgeTimeoutMs: integer('activation_judge_timeout_ms')
     .notNull()
-    .default(4_000),
+    .default(8_000),
   activationModelRole: varchar('activation_model_role', { length: 16 })
     .notNull()
     .default('proactive'),

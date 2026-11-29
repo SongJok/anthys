@@ -3,6 +3,7 @@ import {
   BystanderTriageEngine,
   HeuristicBystanderClassifier,
   LlmBystanderClassifier,
+  isQaModeDirective,
   type BystanderClassifier,
   type BystanderClassifierInput,
 } from './BystanderTriageEngine.js';
@@ -480,5 +481,60 @@ describe('BystanderTriageEngine 答疑模式', () => {
     );
     expect(result.action).toBe('SILENT');
     expect(result.rationale).toContain('过于活跃');
+  });
+
+  it('isQaModeDirective 识别明确开关指令并排除疑问句', () => {
+    expect(isQaModeDirective('开启答疑模式')).toBe(true);
+    expect(isQaModeDirective('帮我打开一下答疑模式，持续30分钟')).toBe(true);
+    expect(isQaModeDirective('关闭答疑模式')).toBe(true);
+    expect(isQaModeDirective('退出答疑模式')).toBe(true);
+    expect(isQaModeDirective('怎么开启答疑模式？')).toBe(false);
+    expect(isQaModeDirective('答疑模式是什么原理')).toBe(false);
+  });
+
+  it('非 @ 发出开启/关闭答疑模式指令时跳过冷却与防抢答并标记 qaModeDirective', async () => {
+    const ctx = setup();
+    // 先触发一次主动回复进入 180s 冷却期
+    const warmup = await ctx.engine.evaluate(
+      inbound({ text: '订单接口报 502 了' }),
+      ctx.policy,
+    );
+    expect(warmup.action).toBe('PROACTIVE_REPLY');
+    expect(ctx.engine.isCoolingDown('cid-g', ctx.policy)).toBe(true);
+    ctx.classifierCalls.length = 0;
+
+    // 使用同一 engine（仍在冷却期内），验证不会进入防抢答睡眠或调用分类器
+    const beforeClock = ctx.clock.now;
+    const openResult = await ctx.engine.evaluate(
+      inbound({ text: '开启答疑模式' }, ctx.clock.now + 1_000),
+      ctx.policy,
+    );
+    expect(openResult).toMatchObject({
+      action: 'PROACTIVE_REPLY',
+      qaModeDirective: true,
+      extractedQuery: '开启答疑模式',
+    });
+    expect(ctx.clock.now).toBe(beforeClock);
+    expect(ctx.classifierCalls).toHaveLength(0);
+
+    const closeResult = await ctx.engine.evaluate(
+      inbound({ text: '关闭答疑模式' }, ctx.clock.now + 2_000),
+      { ...ctx.policy, ...qaPolicy },
+    );
+    expect(closeResult).toMatchObject({
+      action: 'PROACTIVE_REPLY',
+      qaModeDirective: true,
+      extractedQuery: '关闭答疑模式',
+    });
+    expect(ctx.clock.now).toBe(beforeClock);
+  });
+
+  it('旁听或主动回复被关闭时，非 @ 答疑模式指令保持静默', async () => {
+    const ctx = setup({ policy: { proactiveReplyEnabled: false } });
+    const result = await ctx.engine.evaluate(
+      inbound({ text: '开启答疑模式' }),
+      ctx.policy,
+    );
+    expect(result.action).toBe('SILENT');
   });
 });

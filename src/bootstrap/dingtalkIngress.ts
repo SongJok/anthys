@@ -107,6 +107,7 @@ import type { ToolsAndGovernanceContext } from './toolsAndGovernance.js';
 import {
   EMPTY_RESULT,
   FALLBACK_ERROR_TEXT,
+  envCount,
   envEnabled,
   envSeconds,
   errorText,
@@ -212,6 +213,9 @@ export async function setupDingTalkIngress(
   let gateway: StreamGateway | undefined;
   let bystanderListener: DwsGroupMessageListener | undefined;
   let bystanderListenTimer: ReturnType<typeof setInterval> | undefined;
+  let groupDirectoryInitialSyncTimer: ReturnType<typeof setTimeout> | undefined;
+  let groupDirectorySyncTimer: ReturnType<typeof setInterval> | undefined;
+  let groupDirectorySyncRunning = false;
   let bystanderPolicySubscribed = false;
   let streamConnected = false;
 
@@ -971,10 +975,12 @@ export async function setupDingTalkIngress(
       ].join('\n');
     },
     setMuted: async (conversationId, muted) => {
+      const defaultActivation =
+        configCenter.getBystanderConfig?.().activationEnabled ?? true;
       await configCenter.updateGroupPolicy(conversationId, {
         bystanderEnabled: !muted,
         proactiveReplyEnabled: !muted,
-        ...(muted ? { activationEnabled: false } : {}),
+        activationEnabled: muted ? false : defaultActivation,
       });
     },
     recordFeedback: async (input) => {
@@ -1784,6 +1790,22 @@ export async function setupDingTalkIngress(
         }
       }
     }
+    let incomingGroupPolicy: GroupBystanderPolicy | null = null;
+    if (message.conversationType === '2') {
+      try {
+        incomingGroupPolicy = await memory.policyProvider.getPolicy(
+          message.conversationId,
+        );
+        if (incomingGroupPolicy.bystanderEnabled) {
+          bystanderListener?.addAllowedConversation?.(message.conversationId);
+        }
+      } catch (error) {
+        logger.warn(
+          { conversationId: message.conversationId, error: errorText(error) },
+          'failed to inspect incoming group policy',
+        );
+      }
+    }
     const isCommandMessage =
       !message.mentionOnly &&
       (parseCommand(message.text) !== null || detectStopIntent(message.text));
@@ -1792,9 +1814,9 @@ export async function setupDingTalkIngress(
         const generation = await memory.activationRegistry.captureGeneration(
           message.conversationId,
         );
-        const policy = await memory.policyProvider.getPolicy(
-          message.conversationId,
-        );
+        const policy =
+          incomingGroupPolicy ??
+          (await memory.policyProvider.getPolicy(message.conversationId));
         if (
           isActivationEnabled(policy) &&
           policy.bystanderEnabled &&
@@ -1912,7 +1934,9 @@ export async function setupDingTalkIngress(
       mention?: string;
       recordActivation?: boolean;
       signal?: AbortSignal;
-      beforeDelivery?: () => Promise<boolean | 'stream_handled'>;
+      beforeDelivery?: (state?: {
+        selfEnabledQaMode: boolean;
+      }) => Promise<boolean | 'stream_handled'>;
       onDeliveryAttempt?: () => void;
     } = {},
   ): Promise<{ sent: boolean; text?: string; deliverySuppressed?: boolean; deliveryUnavailable?: boolean }> {
@@ -1968,6 +1992,7 @@ export async function setupDingTalkIngress(
     let streamer: CardStreamer | null = null;
     let replyResult: { sent: boolean; text?: string; deliverySuppressed?: boolean; deliveryUnavailable?: boolean } = { sent: false };
     let notifiedReplyText = '';
+    let selfEnabledQaMode = false;
     const collector = new TraceCollector();
     const canDeliver = async (): Promise<boolean> => {
       if (executionSignal.aborted) return false;
@@ -1980,11 +2005,18 @@ export async function setupDingTalkIngress(
         return false;
       }
       if (!options.beforeDelivery) return true;
-      const allowed = await options.beforeDelivery();
+      const allowed = await options.beforeDelivery({ selfEnabledQaMode });
       if (allowed === 'stream_handled') replyResult.deliverySuppressed = true;
       return allowed === true;
     };
     const emit = (event: AgentStreamEvent): void => {
+      if (
+        event.type === 'tool_end' &&
+        event.toolName === 'group_qa_mode' &&
+        !event.isError
+      ) {
+        selfEnabledQaMode = true;
+      }
       collector.handle(event);
       recordStreamEventMetrics(metrics, event);
       if (deferStreaming) {
@@ -2323,7 +2355,7 @@ export async function setupDingTalkIngress(
           recordActivation: false,
           signal,
           onDeliveryAttempt: markDeliveryAttempt,
-          beforeDelivery: async () => {
+          beforeDelivery: async (state) => {
             const policy = await memory.policyProvider.getPolicy(
               activationMessage.conversationId,
             );
@@ -2331,7 +2363,7 @@ export async function setupDingTalkIngress(
               !isActivationEnabled(policy) ||
               !policy.bystanderEnabled ||
               !policy.proactiveReplyEnabled ||
-              isQaModeActive(policy, Date.now())
+              (!state?.selfEnabledQaMode && isQaModeActive(policy, Date.now()))
             ) {
               return false;
             }
@@ -2545,8 +2577,10 @@ export async function setupDingTalkIngress(
 
   const refreshBystanderListenGroups = async (): Promise<void> => {
     const ids = new Set(parseList(process.env.BYSTANDER_LISTEN_GROUPS));
+    const policyByGroup = new Map<string, GroupBystanderPolicy>();
     try {
       for (const policy of await configCenter.listGroupPolicies()) {
+        policyByGroup.set(policy.conversationId, policy);
         if (policy.bystanderEnabled) {
           ids.add(policy.conversationId);
         }
@@ -2556,6 +2590,29 @@ export async function setupDingTalkIngress(
         { error: errorText(error) },
         'failed to load bystander group allowlist',
       );
+    }
+    const defaultBystanderEnabled =
+      configCenter.getBystanderConfig?.().bystanderEnabled ?? true;
+    if (defaultBystanderEnabled) {
+      if (typeof groupDirectory.listGroups === 'function') {
+        try {
+          for (const group of await groupDirectory.listGroups()) {
+            if (!policyByGroup.has(group.conversationId)) {
+              ids.add(group.conversationId);
+            }
+          }
+        } catch (error) {
+          logger.warn(
+            { error: errorText(error) },
+            'failed to list known bot groups for bystander allowlist',
+          );
+        }
+      }
+      for (const conversationId of memory.activationRegistry.conversationIds()) {
+        if (policyByGroup.get(conversationId)?.bystanderEnabled !== false) {
+          ids.add(conversationId);
+        }
+      }
     }
     bystanderListener?.setAllowedConversations(ids);
   };
@@ -2639,12 +2696,63 @@ export async function setupDingTalkIngress(
       );
       bystanderListenTimer.unref?.();
     }
+    const rawDirectorySyncSeconds =
+      process.env.GROUP_DIRECTORY_AUTO_SYNC_SECONDS?.trim();
+    const directorySyncSeconds = rawDirectorySyncSeconds
+      ? envCount(rawDirectorySyncSeconds, 1_800)
+      : 1_800;
+    if (
+      !groupDirectorySyncTimer &&
+      directorySyncSeconds > 0 &&
+      typeof groupDirectory.syncFromDws === 'function' &&
+      envEnabled(process.env.DWS_CLI_ENABLED, true)
+    ) {
+      const runAutoSync = async (): Promise<void> => {
+        if (
+          groupDirectorySyncRunning ||
+          !bystanderListener ||
+          bystanderListener.isRunning === false
+        ) {
+          return;
+        }
+        groupDirectorySyncRunning = true;
+        try {
+          await groupDirectory.syncFromDws!({ includeBots: true });
+          await refreshBystanderListenGroups();
+        } catch (error) {
+          logger.warn(
+            { error: errorText(error) },
+            'auto group directory sync failed',
+          );
+        } finally {
+          groupDirectorySyncRunning = false;
+        }
+      };
+      groupDirectoryInitialSyncTimer = setTimeout(() => {
+        groupDirectoryInitialSyncTimer = undefined;
+        void runAutoSync();
+      }, 10_000);
+      groupDirectoryInitialSyncTimer.unref?.();
+      groupDirectorySyncTimer = setInterval(
+        () => void runAutoSync(),
+        directorySyncSeconds * 1_000,
+      );
+      groupDirectorySyncTimer.unref?.();
+    }
   };
 
   const stopBystanderListener = (): void => {
     if (bystanderListenTimer) {
       clearInterval(bystanderListenTimer);
       bystanderListenTimer = undefined;
+    }
+    if (groupDirectoryInitialSyncTimer) {
+      clearTimeout(groupDirectoryInitialSyncTimer);
+      groupDirectoryInitialSyncTimer = undefined;
+    }
+    if (groupDirectorySyncTimer) {
+      clearInterval(groupDirectorySyncTimer);
+      groupDirectorySyncTimer = undefined;
     }
     bystanderListener?.stop();
     bystanderListener = undefined;

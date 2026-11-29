@@ -112,6 +112,19 @@ function isTrivial(text: string): boolean {
   return TRIVIAL_MESSAGES.has(normalized);
 }
 
+const QA_DIRECTIVE_META_QUESTION_PATTERN =
+  /(?:怎么|如何|为什么|为啥|是什么|原理|区别|介绍)/u;
+const QA_DIRECTIVE_PATTERN =
+  /(?:(?:开启|打开|启动|启用|进入|开一下|打开一下|开启一下|关闭|退出|停止|结束|取消|关掉|关一下).{0,6}答疑模式|答疑模式.{0,4}(?:开启|打开|启动|启用|关闭|退出|停止|结束|取消|关掉))/u;
+
+/** 判断是否是不含 @ 的明确开启/关闭群答疑模式指令（排除咨询玩法的元问题） */
+export function isQaModeDirective(text: string): boolean {
+  const trimmed = trimText(text);
+  if (!trimmed || trimmed.length > 80) return false;
+  if (QA_DIRECTIVE_META_QUESTION_PATTERN.test(trimmed)) return false;
+  return QA_DIRECTIVE_PATTERN.test(trimmed);
+}
+
 function matchesTopic(text: string, topics: string[]): string | null {
   const normalized = text.toLowerCase();
   for (const topic of topics) {
@@ -173,6 +186,17 @@ export class HeuristicBystanderClassifier implements BystanderClassifier {
       .map((entry) => `${entry.senderNick}: ${entry.text}`)
       .join('\n');
     const topic = matchesTopic(`${text}\n${contextText}`, input.policy.triggerTopics);
+
+    if (isQaModeDirective(text)) {
+      return {
+        action: 'PROACTIVE_REPLY',
+        confidence: 0.96,
+        triggerReason: 'UNANSWERED_QUESTION',
+        extractedQuery: trimText(text),
+        rationale: 'heuristic: 群成员发出明确的答疑模式开关指令',
+        qaModeDirective: true,
+      };
+    }
 
     if (INCIDENT_PATTERN.test(text)) {
       return {
@@ -250,7 +274,8 @@ const LLM_SYSTEM_PROMPT = [
   '判断最新一条群消息是否值得机器人主动插话。仅以下情况返回 PROACTIVE_REPLY：',
   '1) PROD_INCIDENT：高优先级线上告警、报错堆栈、接口 5xx、服务不可用；',
   '2) UNANSWERED_QUESTION：悬而未决的技术/业务求助，且群内尚无人给出有效回应；',
-  '3) FACT_CHECK：明显的数据口径偏差、指标对不上。',
+  '3) FACT_CHECK：明显的数据口径偏差、指标对不上；',
+  '4) 群成员明确发出开启或关闭「答疑模式」的指令（非询问用法）。',
   '闲聊、表情、确认短语、已经有人回答的问题、与工作无关的话题必须 SILENT。',
   '输出字段：action(SILENT|PROACTIVE_REPLY), confidence(0~1),',
   'triggerReason(PROD_INCIDENT|UNANSWERED_QUESTION|FACT_CHECK|NONE),',
@@ -459,6 +484,17 @@ export class BystanderTriageEngine {
       .length;
     if (recentCount >= this.busyMessageLimit) {
       return silent(`L1: 群内近 ${this.busyWindowSeconds}s 过于活跃，暂不插话`);
+    }
+
+    if (isQaModeDirective(message.text)) {
+      return {
+        action: 'PROACTIVE_REPLY',
+        confidence: 0.96,
+        triggerReason: 'UNANSWERED_QUESTION',
+        extractedQuery: trimText(message.text),
+        rationale: 'L1: 群成员发出明确的答疑模式开关指令',
+        qaModeDirective: true,
+      };
     }
 
     if (this.cooldown.isCoolingDown(message.conversationId, cooldownSeconds)) {

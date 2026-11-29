@@ -333,6 +333,7 @@ describe('ActivationJudge', () => {
 
     await judge.judge(input);
     expect(requests[0]?.messages[0]?.content).toContain('其他群成员或其他机器人');
+    expect(requests[0]?.messages[0]?.content).toContain('开启或关闭答疑模式');
     expect(requests[0]?.messages[1]?.content).toContain('当前机器人名称：小钉助手');
 
     activeName = '研发小钉';

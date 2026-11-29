@@ -9,6 +9,8 @@ import type {
   ThinkingMode,
 } from '../types/core.js';
 import {
+  DEFAULT_ACTIVATION_ENABLED,
+  DEFAULT_ACTIVATION_JUDGE_TIMEOUT_MS,
   DEFAULT_COOLDOWN_SECONDS,
   DEFAULT_CONFIDENCE_THRESHOLD,
   DEFAULT_SLIDING_WINDOW_SIZE,
@@ -379,7 +381,7 @@ export class EnvConfigProvider implements IConfigProvider {
       ...normalizeActivationPolicy({
         activationEnabled: parseBoolean(
           this.env.GROUP_ACTIVATION_ENABLED,
-          false,
+          DEFAULT_ACTIVATION_ENABLED,
         ),
         activationTtlSeconds: parseNumber(
           this.env.GROUP_ACTIVATION_TTL_SECONDS,
@@ -395,7 +397,7 @@ export class EnvConfigProvider implements IConfigProvider {
         ),
         activationJudgeTimeoutMs: parseNumber(
           this.env.GROUP_ACTIVATION_JUDGE_TIMEOUT_MS,
-          4_000,
+          DEFAULT_ACTIVATION_JUDGE_TIMEOUT_MS,
         ),
         activationModelRole:
           activationModelRole === 'default' ? 'default' : 'proactive',

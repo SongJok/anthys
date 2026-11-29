@@ -88,6 +88,8 @@ export interface AdminApiOptions {
   groups: GroupDirectory;
   /** 当前已订阅旁听长连接的群 */
   listeningGroups?: () => Iterable<string>;
+  /** 手动触发群目录同步后的回调（例如立即刷新 DWS 监听名单） */
+  onGroupDirectorySynced?: () => void | Promise<void>;
   /** 群激活运行态查询与手动关闭端口 */
   activationRegistry?: Pick<GroupActivationRegistry, 'getActive' | 'close'>;
   /** 最近群激活/影子判定记录 */
@@ -401,6 +403,9 @@ export function createAdminApp(options: AdminApiOptions): Hono {
       groups: options.groups,
       ...(options.listeningGroups
         ? { listeningGroups: options.listeningGroups }
+        : {}),
+      ...(options.onGroupDirectorySynced
+        ? { onGroupDirectorySynced: options.onGroupDirectorySynced }
         : {}),
       ...(options.activationRegistry
         ? { activationRegistry: options.activationRegistry }

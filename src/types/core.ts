@@ -245,6 +245,8 @@ export interface ExecutionContext {
   proactive?: boolean;
   /** 群聊限时答疑模式生效：主动回复对齐正常@回复（default/admin 模型），不走便宜旁听模型 */
   qaMode?: boolean;
+  /** 群成员明确发出非 @ 开启/关闭答疑模式指令的回合 */
+  qaModeDirective?: boolean;
   /** 群聊 @ 激活定向回复：对齐正常对话（default/admin 模型），不走便宜旁听模型 */
   activation?: boolean;
   /** 后台任务执行上下文；普通消息不设置 */

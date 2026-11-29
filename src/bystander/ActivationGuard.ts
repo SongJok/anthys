@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { SharedStateStore } from '../cluster/SharedStateStore.js';
 import {
+  DEFAULT_ACTIVATION_JUDGE_TIMEOUT_MS,
   isQaModeActive,
   type GroupBystanderPolicy,
 } from '../types/bystander-and-memory.js';
@@ -486,7 +487,8 @@ export class ActivationGuard {
       this.now() - input.judgedAt >
       Math.max(
         5_000,
-        (input.policy.activationJudgeTimeoutMs ?? 4_000) + 2_000,
+        (input.policy.activationJudgeTimeoutMs ??
+          DEFAULT_ACTIVATION_JUDGE_TIMEOUT_MS) + 2_000,
       )
     ) {
       return this.blocked('judge_stale', input.ticket);

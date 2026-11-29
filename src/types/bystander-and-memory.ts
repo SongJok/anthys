@@ -35,10 +35,13 @@ export interface GroupBystanderPolicy {
 /** 答疑模式默认时长：2 小时 */
 export const DEFAULT_QA_MODE_TTL_SECONDS = 7_200;
 
+/** 群聊 @ 激活默认开启 */
+export const DEFAULT_ACTIVATION_ENABLED = true;
+
 export const DEFAULT_ACTIVATION_TTL_SECONDS = 300;
 export const DEFAULT_ACTIVATION_CONFIDENCE = 0.7;
 export const DEFAULT_ACTIVATION_DEBOUNCE_MS = 1_500;
-export const DEFAULT_ACTIVATION_JUDGE_TIMEOUT_MS = 4_000;
+export const DEFAULT_ACTIVATION_JUDGE_TIMEOUT_MS = 8_000;
 export const DEFAULT_ACTIVATION_REPLY_WINDOW_SECONDS = 600;
 export const DEFAULT_ACTIVATION_REPLY_LOCK_SECONDS = 180;
 
@@ -82,8 +85,12 @@ export function normalizeActivationPolicy(
 ): ActivationPolicyConfig {
   const value = (key: keyof ActivationPolicyConfig): unknown =>
     input[key] ?? fallback[key];
+  const rawEnabled = value('activationEnabled');
   return {
-    activationEnabled: value('activationEnabled') === true,
+    activationEnabled:
+      rawEnabled === undefined
+        ? DEFAULT_ACTIVATION_ENABLED
+        : rawEnabled === true,
     activationTtlSeconds: boundedActivationNumber(
       value('activationTtlSeconds'),
       DEFAULT_ACTIVATION_TTL_SECONDS,
@@ -201,6 +208,8 @@ export interface BystanderEvaluationResult {
   rationale: string;
   /** 激活态判官已确认消息直接指向机器人，使用独立置信阈值与对话框定 */
   activation?: boolean;
+  /** 群成员发出明确的开启/关闭答疑模式非 @ 指令 */
+  qaModeDirective?: boolean;
 }
 
 export type BystanderDecision = BystanderEvaluationResult;
@@ -388,7 +397,7 @@ export function createDefaultBystanderPolicy(
     cooldownSeconds: DEFAULT_COOLDOWN_SECONDS,
     confidenceThreshold: DEFAULT_CONFIDENCE_THRESHOLD,
     triggerTopics: [...DEFAULT_TRIGGER_TOPICS],
-    activationEnabled: false,
+    activationEnabled: DEFAULT_ACTIVATION_ENABLED,
     activationTtlSeconds: DEFAULT_ACTIVATION_TTL_SECONDS,
     activationConfidence: DEFAULT_ACTIVATION_CONFIDENCE,
     activationDebounceMs: DEFAULT_ACTIVATION_DEBOUNCE_MS,

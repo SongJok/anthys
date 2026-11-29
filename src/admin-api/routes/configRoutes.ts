@@ -29,6 +29,8 @@ export interface ConfigRouteDeps {
   groups: GroupDirectory;
   /** 当前已订阅旁听长连接的群；缺省时按“未订阅”展示 */
   listeningGroups?: () => Iterable<string>;
+  /** 手动触发群目录同步后的回调（例如立即刷新 DWS 监听名单） */
+  onGroupDirectorySynced?: () => void | Promise<void>;
   /** 群激活运行态查询与手动关闭端口 */
   activationRegistry?: Pick<GroupActivationRegistry, 'getActive' | 'close'>;
   /** 最近群激活/影子判定记录 */
@@ -556,6 +558,11 @@ export function createConfigRoutes(deps: ConfigRouteDeps): Hono {
     );
     const includeBots = readBoolean(body, 'includeBots') ?? true;
     const result = await deps.groups.syncFromDws({ includeBots });
+    try {
+      await deps.onGroupDirectorySynced?.();
+    } catch {
+      // 目录同步已成功，仅旁听名单异步刷新失败时交由后台周期重试
+    }
     await recordWebAudit(
       deps.configCenter,
       webActor(c),

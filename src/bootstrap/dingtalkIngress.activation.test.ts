@@ -16,7 +16,7 @@ import {
   createDefaultBystanderPolicy,
   type GroupBystanderPolicy,
 } from '../types/bystander-and-memory.js';
-import type { InboundMessage, RunResult } from '../types/core.js';
+import type { AgentStreamEvent, InboundMessage, RunResult } from '../types/core.js';
 import type { MemoryAndBystanderContext } from './memoryAndBystander.js';
 import type { ToolsAndGovernanceContext } from './toolsAndGovernance.js';
 
@@ -84,6 +84,7 @@ vi.mock('../bystander/DwsGroupMessageListener.js', async (importOriginal) => {
   return {
     ...actual,
     DwsGroupMessageListener: class FakeDwsGroupMessageListener {
+      public isRunning = false;
       constructor(
         private readonly options: {
           onMessage: (message: InboundMessage) => Promise<void>;
@@ -91,10 +92,20 @@ vi.mock('../bystander/DwsGroupMessageListener.js', async (importOriginal) => {
       ) {
         streamState.dwsOnMessage = options.onMessage;
       }
-      start() {}
-      stop() {}
+      start() {
+        this.isRunning = true;
+      }
+      stop() {
+        this.isRunning = false;
+      }
       setAllowedConversations(ids: Iterable<string>) {
         streamState.dwsAllowed = new Set(ids);
+      }
+      addAllowedConversation(id: string): boolean {
+        const trimmed = id.trim();
+        if (!trimmed || streamState.dwsAllowed.has(trimmed)) return false;
+        streamState.dwsAllowed.add(trimmed);
+        return true;
       }
       get allowedConversations() {
         return [...streamState.dwsAllowed];
@@ -150,12 +161,26 @@ function dwsInbound(
 }
 
 const tempDirs: string[] = [];
+const activeIngresses: Array<{ stopBystanderListener: () => void; stopGateway: () => void }> = [];
 
 async function setupIngressHarness(options: {
   policyOverrides?: Partial<GroupBystanderPolicy>;
+  defaultBystanderEnabled?: boolean;
+  knownGroups?: Array<{ conversationId: string; title: string | null }>;
+  syncFromDws?: () => Promise<unknown>;
   resolveStaffId?: (openId: string) => Promise<string | null>;
   verdict?: ActivationVerdict;
   handleBystanderAnswer?: string;
+  onHandleMessage?: (
+    msg: InboundMessage,
+    emit: (e: AgentStreamEvent) => void,
+    ctx: { policies: Map<string, GroupBystanderPolicy>; configCenter: EventEmitter },
+  ) => Promise<void> | void;
+  onHandleBystander?: (
+    msg: InboundMessage,
+    emit: (e: AgentStreamEvent) => void,
+    ctx: { policies: Map<string, GroupBystanderPolicy>; configCenter: EventEmitter },
+  ) => Promise<void> | void;
 } = {}) {
   const hostDir = mkdtempSync(join(tmpdir(), 'dingtalk-ingress-act-'));
   tempDirs.push(hostDir);
@@ -217,6 +242,10 @@ async function setupIngressHarness(options: {
       temperature: 0,
       enableNativeReasoning: false,
       persona: { name: '小钉', rolePrompt: '', speakingStyle: '' },
+    }),
+    getBystanderConfig: () => ({
+      ...createDefaultBystanderPolicy('default'),
+      bystanderEnabled: options.defaultBystanderEnabled ?? true,
     }),
     isAdmin: (staffId: string) => staffId === 'staff-1',
     listGroupPolicies: async () => [...policies.values()],
@@ -304,13 +333,16 @@ async function setupIngressHarness(options: {
       clearMessages: async () => 0,
     },
     harness: {
-      handleMessage: vi.fn(async (msg: InboundMessage, opts: { emit: (e: { type: 'answer_delta'; content: string }) => void }) => {
+      handleMessage: vi.fn(async (msg: InboundMessage, opts: { emit: (e: AgentStreamEvent) => void }) => {
         handleMessageCalls.push(msg);
-        opts.emit({ type: 'answer_delta', content: `回复:${msg.text}` });
-        return fakeResult(`回复:${msg.text}`);
+        await options.onHandleMessage?.(msg, opts.emit, { policies, configCenter });
+        const answer = `回复:${msg.text}`;
+        opts.emit({ type: 'answer_delta', content: answer });
+        return fakeResult(answer);
       }),
-      handleBystanderMessage: vi.fn(async (msg: InboundMessage, opts: { emit: (e: { type: 'answer_delta'; content: string }) => void }) => {
+      handleBystanderMessage: vi.fn(async (msg: InboundMessage, opts: { emit: (e: AgentStreamEvent) => void }) => {
         handleBystanderCalls.push(msg);
+        await options.onHandleBystander?.(msg, opts.emit, { policies, configCenter });
         const answer = options.handleBystanderAnswer ?? `激活回复:${msg.text}`;
         opts.emit({ type: 'answer_delta', content: answer });
         return fakeResult(answer);
@@ -351,6 +383,8 @@ async function setupIngressHarness(options: {
       upsertGroupTitle: async () => undefined,
       getGroup: async () => null,
       listDistinctBotNames: async () => [],
+      listGroups: async () => options.knownGroups ?? [],
+      ...(options.syncFromDws ? { syncFromDws: options.syncFromDws } : {}),
     } as never,
     whitelistStore: { get: async () => null } as never,
     whitelist: {
@@ -385,6 +419,7 @@ async function setupIngressHarness(options: {
 
   await ingress.startGateway();
   await ingress.startBystanderListener();
+  activeIngresses.push(ingress);
 
   return {
     ingress,
@@ -416,9 +451,15 @@ describe('dingtalkIngress 群激活集成装配', () => {
   });
 
   afterEach(() => {
+    while (activeIngresses.length > 0) {
+      const item = activeIngresses.pop()!;
+      item.stopBystanderListener();
+      item.stopGateway();
+    }
     while (tempDirs.length > 0) {
       rmSync(tempDirs.pop()!, { recursive: true, force: true });
     }
+    vi.useRealTimers();
   });
 
   it('群聊 @ 后执行 /retry 与 DWS 授权自动续跑，不会被 MessageDeliveryArbiter 误抑制', async () => {
@@ -706,5 +747,201 @@ describe('dingtalkIngress 群激活集成装配', () => {
     await vi.waitFor(async () => {
       expect(await h.activationRegistry.getActive('cid-group-1')).toBeNull();
     });
+  });
+
+  it('激活状态下不用 @ 也可调用 group_qa_mode 开启答疑模式并正常发卡通知', async () => {
+    const h = await setupIngressHarness({
+      handleBystanderAnswer: '已开启本群答疑模式，持续 120 分钟。',
+      onHandleBystander: (_msg, emit, { policies, configCenter }) => {
+        const prev = policies.get('cid-group-1')!;
+        const next = {
+          ...prev,
+          qaModeEnabled: true,
+          qaModeExpiresAt: Date.now() + 7_200_000,
+        };
+        policies.set('cid-group-1', next);
+        configCenter.emit('groupPolicy:changed', {
+          scope: 'groupPolicy',
+          before: prev,
+          after: next,
+          at: Date.now(),
+        });
+        emit({
+          type: 'tool_end',
+          toolName: 'group_qa_mode',
+          summary: '已开启本群答疑模式',
+          isError: false,
+        });
+      },
+    });
+    await h.activationRegistry.touch('cid-group-1', {
+      source: 'at',
+      senderNick: '张三',
+    });
+
+    await streamState.dwsOnMessage?.(
+      dwsInbound('dws-qa-enable-1', '开启答疑模式'),
+    );
+
+    expect(h.handleBystanderCalls).toHaveLength(1);
+    expect(h.triageCalls).toHaveLength(0);
+    expect(streamState.cards).toHaveLength(1);
+    expect(streamState.updates.at(-1)?.content).toContain('已开启本群答疑模式');
+    // 开启答疑后不再以 reply 续期激活或消费预算，后续非 @ 直接走答疑路径
+    const afterEnable = await h.activationRegistry.getActive('cid-group-1');
+    expect(afterEnable?.version).toBe(1);
+    expect(afterEnable?.replyCount).toBe(0);
+    expect(afterEnable?.lastTrigger).toBe('at');
+
+    h.judgeFn.mockClear();
+    await streamState.dwsOnMessage?.(
+      dwsInbound('dws-qa-follow-1', '答疑开启后接口为什么返回 500？'),
+    );
+    expect(h.judgeFn).not.toHaveBeenCalled();
+    expect(h.triageCalls).toHaveLength(1);
+  });
+
+  it('群里 @ 机器人同样可开启答疑模式且不再以 reply 续期激活窗口', async () => {
+    const h = await setupIngressHarness({
+      onHandleMessage: (_msg, _emit, { policies, configCenter }) => {
+        const prev = policies.get('cid-group-1')!;
+        const next = {
+          ...prev,
+          qaModeEnabled: true,
+          qaModeExpiresAt: Date.now() + 7_200_000,
+        };
+        policies.set('cid-group-1', next);
+        configCenter.emit('groupPolicy:changed', {
+          scope: 'groupPolicy',
+          before: prev,
+          after: next,
+          at: Date.now(),
+        });
+      },
+    });
+
+    streamState.robotHandler?.({
+      headers: { messageId: 'cb-at-qa-1' },
+      data: streamRobotPayload('biz-at-qa-1', '开启答疑模式'),
+    });
+
+    await vi.waitFor(() => {
+      expect(h.handleMessageCalls).toHaveLength(1);
+    });
+    expect(streamState.cards).toHaveLength(1);
+    const afterAtQa = await h.activationRegistry.getActive('cid-group-1');
+    expect(afterAtQa?.lastTrigger).toBe('at');
+    expect(afterAtQa?.replyCount).toBe(0);
+
+    // 后续非 @ 消息直接跳过激活判官进入原旁听/答疑链路
+    await streamState.dwsOnMessage?.(
+      dwsInbound('dws-after-at-qa', '请问这个报错怎么处理？'),
+    );
+    expect(h.judgeFn).not.toHaveBeenCalled();
+    expect(h.triageCalls).toHaveLength(1);
+  });
+
+  it('默认全组织群自动订阅监听：纳入未单独配策略的已知机器人群，保留显式关闭的群', async () => {
+    const h = await setupIngressHarness({
+      knownGroups: [
+        { conversationId: 'cid-bigdata', title: '大数据组' },
+        { conversationId: 'cid-muted', title: '静音测试群' },
+      ],
+    });
+    h.policies.set(
+      'cid-muted',
+      createDefaultBystanderPolicy('cid-muted', { bystanderEnabled: false }),
+    );
+
+    await h.ingress.refreshBystanderListenGroups();
+    const listening = new Set(h.ingress.getAllowedListenConversations());
+    expect(listening.has('cid-group-1')).toBe(true);
+    expect(listening.has('cid-bigdata')).toBe(true);
+    expect(listening.has('cid-muted')).toBe(false);
+
+    // 全局默认旁听关闭时，不再自动纳入未单独覆盖策略的群
+    const hDisabled = await setupIngressHarness({
+      defaultBystanderEnabled: false,
+      knownGroups: [{ conversationId: 'cid-bigdata', title: '大数据组' }],
+    });
+    await hDisabled.ingress.refreshBystanderListenGroups();
+    expect(hDisabled.ingress.getAllowedListenConversations()).not.toContain(
+      'cid-bigdata',
+    );
+  });
+
+  it('全新未来群首次收到 @ 时立即纳入 DWS 监听名单，且 /unmute 恢复激活能力', async () => {
+    const h = await setupIngressHarness();
+    expect(h.ingress.getAllowedListenConversations()).not.toContain('cid-future-1');
+
+    streamState.robotHandler?.({
+      headers: { messageId: 'cb-future-1' },
+      data: streamRobotPayload('biz-future-1', '在吗', {
+        conversationId: 'cid-future-1',
+        conversationTitle: '新业务群',
+      }),
+    });
+
+    await vi.waitFor(() => {
+      expect(h.handleMessageCalls).toHaveLength(1);
+    });
+    expect(h.ingress.getAllowedListenConversations()).toContain('cid-future-1');
+    expect(await h.activationRegistry.getActive('cid-future-1')).not.toBeNull();
+
+    // /mute 后再 /unmute 恢复旁听、主动回复与群激活
+    streamState.robotHandler?.({
+      headers: { messageId: 'cb-mute-1' },
+      data: streamRobotPayload('biz-mute-1', '/mute', {
+        conversationId: 'cid-future-1',
+      }),
+    });
+    await vi.waitFor(() => {
+      expect(h.policies.get('cid-future-1')?.bystanderEnabled).toBe(false);
+    });
+    expect(h.policies.get('cid-future-1')?.activationEnabled).toBe(false);
+
+    streamState.robotHandler?.({
+      headers: { messageId: 'cb-unmute-1' },
+      data: streamRobotPayload('biz-unmute-1', '/unmute', {
+        conversationId: 'cid-future-1',
+      }),
+    });
+    await vi.waitFor(() => {
+      expect(h.policies.get('cid-future-1')?.bystanderEnabled).toBe(true);
+    });
+    expect(h.policies.get('cid-future-1')?.proactiveReplyEnabled).toBe(true);
+    expect(h.policies.get('cid-future-1')?.activationEnabled).toBe(true);
+  });
+
+  it('启动后自动定时同步组织群目录并刷新 DWS 监听名单', async () => {
+    vi.useFakeTimers();
+    const prevSyncSeconds = process.env.GROUP_DIRECTORY_AUTO_SYNC_SECONDS;
+    process.env.GROUP_DIRECTORY_AUTO_SYNC_SECONDS = '60';
+    const dynamicKnown: Array<{ conversationId: string; title: string | null }> = [];
+    const syncFromDws = vi.fn(async () => {
+      dynamicKnown.push({ conversationId: 'cid-auto-discovered', title: '新拉机器人群' });
+      return { total: 1, created: 1, updated: 0, unchanged: 0, withBots: 1, syncedAt: '' };
+    });
+    try {
+      const h = await setupIngressHarness({
+        knownGroups: dynamicKnown,
+        syncFromDws,
+      });
+      expect(h.ingress.isBystanderListenRunning()).toBe(true);
+      await vi.advanceTimersByTimeAsync(10_500);
+      expect(syncFromDws).toHaveBeenCalledTimes(1);
+      expect(h.ingress.getAllowedListenConversations()).toContain(
+        'cid-auto-discovered',
+      );
+      h.ingress.stopBystanderListener();
+      await vi.advanceTimersByTimeAsync(65_000);
+      expect(syncFromDws).toHaveBeenCalledTimes(1);
+    } finally {
+      if (prevSyncSeconds === undefined) {
+        delete process.env.GROUP_DIRECTORY_AUTO_SYNC_SECONDS;
+      } else {
+        process.env.GROUP_DIRECTORY_AUTO_SYNC_SECONDS = prevSyncSeconds;
+      }
+    }
   });
 });

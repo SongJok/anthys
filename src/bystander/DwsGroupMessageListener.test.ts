@@ -677,4 +677,28 @@ describe('DwsGroupMessageListener', () => {
     expect(bystanderHandler).not.toHaveBeenCalled();
     listener.stop();
   });
+
+  it('addAllowedConversation 立即纳入新群并清除未订阅提示记录', async () => {
+    const { listener, children, received } = setup();
+    listener.start();
+    const child = children[0]!;
+
+    // 未订阅前只走归档且屏蔽主动处理
+    child.stdout.write(
+      line({ ...FLAT_MESSAGE, message_id: 'msg-pre', conversation_id: 'cid-new' }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(received).toHaveLength(0);
+
+    expect(listener.addAllowedConversation(' cid-new ')).toBe(true);
+    expect(listener.addAllowedConversation('cid-new')).toBe(false);
+    expect(listener.allowedConversations).toContain('cid-new');
+
+    child.stdout.write(
+      line({ ...FLAT_MESSAGE, message_id: 'msg-post', conversation_id: 'cid-new' }),
+    );
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+    expect(received[0]?.messageId).toBe('msg-post');
+    listener.stop();
+  });
 });

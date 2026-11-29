@@ -42,11 +42,11 @@ interface ModelRouteForm {
 }
 
 const ACTIVATION_DEFAULTS = {
-  activationEnabled: false,
+  activationEnabled: true,
   activationTtlSeconds: 300,
   activationConfidence: 0.7,
   activationDebounceMs: 1500,
-  activationJudgeTimeoutMs: 4000,
+  activationJudgeTimeoutMs: 8000,
   activationModelRole: 'proactive',
   activationMaxReplies: 0,
   activationReplyWindowSeconds: 600,
@@ -547,7 +547,7 @@ export default function GroupsPage() {
                 }
                 if (enabled && !listening) {
                   return (
-                    <Tooltip title="策略显示开启（全局默认或群配置），但该群未订阅长连接，收不到非 @ 消息。在「配置策略」里保存一次并保持开启即可订阅">
+                    <Tooltip title="策略已开启，当前运行态暂未纳入长连接（可能尚未完成目录同步或刚新增）；点击「同步组织群目录」或在本群 @ 一次即可立即纳入">
                       <Tag color="orange">未订阅</Tag>
                     </Tooltip>
                   );
@@ -665,7 +665,7 @@ export default function GroupsPage() {
                   }
                   if (row.listening !== true) {
                     return (
-                      <Tooltip title="群激活策略已开启，但该群未订阅旁听长连接，收不到非 @ 消息；保存群策略并保持旁听开启后会订阅">
+                      <Tooltip title="群激活策略已开启，当前运行态暂未纳入长连接；同步组织群目录或在群内 @ 一次后会立即纳入">
                         <Tag color="orange">未订阅</Tag>
                       </Tooltip>
                     );
@@ -855,8 +855,8 @@ export default function GroupsPage() {
             type="warning"
             showIcon
             style={{ marginBottom: 12 }}
-            message="该群尚未订阅旁听长连接"
-            description="全局默认只提供判定参数；把「开启旁听」保存为开启后，该群才会加入监听白名单并立即生效。群激活开启后也必须订阅长连接才能收到非 @ 消息。"
+            message="该群当前暂未出现在实时监听名单中"
+            description="全局默认旁听开启时，组织内已有及新加入的群都会自动纳入实时监听；保存本群开启策略、在群内 @ 一次或同步目录后可立即加入。"
           />
         ) : null}
         {modal.mode === 'default' ? (
@@ -865,7 +865,7 @@ export default function GroupsPage() {
             showIcon
             style={{ marginBottom: 12 }}
             message="全局默认策略说明"
-            description="未单独覆盖策略的群会继承此全局默认值；全局默认本身不订阅任何群的长连接。"
+            description="组织内所有包含本机器人的现有及未来新群均默认继承此配置；默认开启时会自动纳入实时监听（支持 @ 激活、免 @ 连续对话与答疑模式），仅显式关闭旁听的群会被排除。"
           />
         ) : null}
         <Alert
@@ -873,7 +873,7 @@ export default function GroupsPage() {
           showIcon
           style={{ marginBottom: 16 }}
           message="群激活说明"
-          description="默认关闭、按群开启；默认每次 @ 或成功回复后续期 5 分钟（TTL 可调）；答疑模式完全优先；影子模式只记录激活判定、不新增激活回复，仍回退原旁听判定；定时续期默认关闭；回复次数上限为 0 时不限次数。"
+          description="默认开启，支持按群关闭；每次 @ 或成功回复后续期 5 分钟（TTL 可调）；答疑模式（支持 @ 或免 @ 开关）完全优先；影子模式只记录激活判定、不新增激活回复，仍回退原旁听判定；定时播报续期默认关闭；回复次数上限为 0 时不限次数。"
         />
         <Form form={form} layout="vertical" onFinish={save}>
           <Form.Item label="开启旁听" name="bystanderEnabled" valuePropName="checked">
@@ -910,7 +910,7 @@ export default function GroupsPage() {
             label="开启群激活"
             name="activationEnabled"
             valuePropName="checked"
-            extra="默认关闭、按群开启；开启策略不代表该群已订阅长连接。"
+            extra="默认随全局配置开启，也可按群关闭；关闭后本群仅保留普通旁听与手动答疑模式。"
           >
             <Switch />
           </Form.Item>

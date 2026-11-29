@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { isAutoApprovedWriteTool } from './toolsAndGovernance.js';
 import { MetricsRegistry } from '../admin-api/metrics.js';
 import type { TraceCollector } from '../admin-api/runtime.js';
 import type { DynamicConfigCenter } from '../config/DynamicConfigCenter.js';
@@ -559,5 +560,51 @@ describe('setupBackgroundSchedulers', () => {
         process.env.JOB_RUNNER_INTERVAL_SECONDS = prevInterval;
       }
     }
+  });
+});
+
+describe('isAutoApprovedWriteTool', () => {
+  it('群内 group_qa_mode 在 @ 主动、群激活和答疑回合免确认，普通旁听保持需确认', () => {
+    const req = { toolName: 'group_qa_mode', source: 'group-qa-mode' };
+    expect(
+      isAutoApprovedWriteTool(req, 'write', {
+        conversationType: '2',
+        proactive: false,
+      }),
+    ).toBe(true);
+    expect(
+      isAutoApprovedWriteTool(req, 'write', {
+        conversationType: '2',
+        proactive: true,
+        activation: true,
+      }),
+    ).toBe(true);
+    expect(
+      isAutoApprovedWriteTool(req, 'write', {
+        conversationType: '2',
+        proactive: true,
+        qaMode: true,
+      }),
+    ).toBe(true);
+    expect(
+      isAutoApprovedWriteTool(req, 'write', {
+        conversationType: '2',
+        proactive: true,
+        qaModeDirective: true,
+      }),
+    ).toBe(true);
+    expect(
+      isAutoApprovedWriteTool(req, 'write', {
+        conversationType: '2',
+        proactive: true,
+      }),
+    ).toBe(false);
+    expect(
+      isAutoApprovedWriteTool(
+        { toolName: 'group_schedule_manage', source: 'group-workspace' },
+        'write',
+        { conversationType: '2', proactive: true, activation: true },
+      ),
+    ).toBe(false);
   });
 });

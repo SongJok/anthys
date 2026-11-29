@@ -469,6 +469,7 @@ async function main(): Promise<void> {
       groupModelRoutes: runtimes.groupModelRoutes,
       isStreamConnected: ingress.isStreamConnected,
       getAllowedListenConversations: ingress.getAllowedListenConversations,
+      onGroupDirectorySynced: () => ingress.refreshBystanderListenGroups(),
       resolveEmployeeDisplayName: ingress.resolveEmployeeDisplayName,
       createStreamer: ingress.createStreamer,
       recordTrace: ingress.recordTrace,

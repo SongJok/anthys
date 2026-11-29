@@ -134,14 +134,14 @@ describe('EnvConfigProvider model profiles', () => {
 });
 
 describe('EnvConfigProvider group activation', () => {
-  it('默认关闭并提供完整的 5 分钟激活策略', () => {
+  it('默认开启并提供完整的 5 分钟激活策略与 8000ms 判官超时', () => {
     const provider = new EnvConfigProvider({});
     expect(provider.getBystanderConfig()).toMatchObject({
-      activationEnabled: false,
+      activationEnabled: true,
       activationTtlSeconds: 300,
       activationConfidence: 0.7,
       activationDebounceMs: 1500,
-      activationJudgeTimeoutMs: 4000,
+      activationJudgeTimeoutMs: 8000,
       activationModelRole: 'proactive',
       activationMaxReplies: 0,
       activationReplyWindowSeconds: 600,
@@ -153,7 +153,7 @@ describe('EnvConfigProvider group activation', () => {
 
   it('解析环境变量并裁剪非法数值、回退非法模型角色', () => {
     const provider = new EnvConfigProvider({
-      GROUP_ACTIVATION_ENABLED: 'true',
+      GROUP_ACTIVATION_ENABLED: 'false',
       GROUP_ACTIVATION_TTL_SECONDS: '999999',
       GROUP_ACTIVATION_CONFIDENCE: '2',
       GROUP_ACTIVATION_DEBOUNCE_MS: '-1',
@@ -166,7 +166,7 @@ describe('EnvConfigProvider group activation', () => {
       GROUP_ACTIVATION_SHADOW_MODE: 'true',
     });
     expect(provider.getBystanderConfig()).toMatchObject({
-      activationEnabled: true,
+      activationEnabled: false,
       activationTtlSeconds: 86_400,
       activationConfidence: 1,
       activationDebounceMs: 0,
