@@ -5,12 +5,17 @@ import type {
   UsageReservation,
 } from '../types/admin-and-console.js';
 import type { ModelPricing } from './ModelPricing.js';
+import { resolveTimezone, startOfZonedDay } from '../time/timezone.js';
 
 const DAY_MS = 86_400_000;
 const SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1_000;
 
-/** 以 Asia/Shanghai 自然日切分配额，避免服务器时区导致额度提前重置 */
+/** 按系统配置时区（默认 Asia/Shanghai）自然日切分配额，避免服务器时区导致额度提前重置 */
 export function startOfDayShanghai(epochMs: number): number {
+  return startOfZonedDay(epochMs, resolveTimezone());
+}
+
+export function startOfDayFixedShanghai(epochMs: number): number {
   return (
     Math.floor((epochMs + SHANGHAI_OFFSET_MS) / DAY_MS) * DAY_MS -
     SHANGHAI_OFFSET_MS

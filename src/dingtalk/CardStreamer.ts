@@ -348,6 +348,14 @@ export class CardStreamer {
   }
 
   public async start(): Promise<void> {
+    if (!this.options.cardTemplateId?.trim()) {
+      this.available = false;
+      this.logger?.info?.(
+        { outTrackId: this.outTrackId },
+        'cardTemplateId not configured, falling back to markdown text delivery',
+      );
+      return;
+    }
     const params: Record<string, string> =
       this.layout === 'ai'
         ? { [this.contentKey]: '正在思考…' }

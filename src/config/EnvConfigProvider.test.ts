@@ -306,4 +306,16 @@ describe('EnvConfigProvider web search', () => {
     expect(config.dailyLimit).toBe(500);
     expect(config.fallbackEngine).toBe('search_pro_quark');
   });
+
+  it('缺失 DINGTALK_CARD_TEMPLATE_ID 时不阻断启动（可降级为文本消息）', () => {
+    const provider = new EnvConfigProvider({
+      DINGTALK_CLIENT_ID: 'app-id',
+      DINGTALK_CLIENT_SECRET: 'app-secret',
+      DINGTALK_ROBOT_CODE: 'robot-code',
+      LLM_BASE_URL: 'https://api.deepseek.com/v1',
+      LLM_API_KEY: 'ds-key',
+      LLM_MODEL: 'deepseek-flash',
+    });
+    expect(() => provider.assertReady()).not.toThrow();
+  });
 });

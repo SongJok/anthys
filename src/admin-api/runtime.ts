@@ -133,7 +133,7 @@ export function isNonEmployeeTraceLabel(value: string): boolean {
 }
 
 /**
- * 定时任务或非员工触发类型统一在括号内附上员工名称，例如：定时任务（Joony）。
+ * 定时任务或非员工触发类型统一在括号内附上员工名称，例如：定时任务（Alice）。
  */
 export function formatTraceSenderNick(input: {
   senderNick: string;

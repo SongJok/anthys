@@ -13,6 +13,7 @@ import {
 import { tmpdir } from 'node:os';
 import { basename, extname, join, relative, resolve, sep } from 'node:path';
 import type ivmType from 'isolated-vm';
+import { runJavascriptInQuickJs } from './QuickJsSandbox.js';
 import { runJavascriptInWorker } from './WorkerJsSandbox.js';
 
 type IvmModule = typeof ivmType;
@@ -53,9 +54,13 @@ export type DockerExecutor = (
   options: DockerRunOptions,
 ) => Promise<DockerRunOutcome>;
 
+export type JsSandboxEngine = 'auto' | 'quickjs' | 'isolated-vm' | 'worker';
+
 export interface IsolatedSandboxOptions {
-  /** auto：JS 走 isolated-vm，python/bash 走 Docker；docker：全部走 Docker */
+  /** auto：JS 走 isolated-vm（不可用时自动降级到 QuickJS Wasm），python/bash 走 Docker；docker：全部走 Docker */
   mode?: 'auto' | 'docker';
+  /** JS 沙盒引擎选择：auto | quickjs | isolated-vm | worker（默认读取 SANDBOX_JS_ENGINE） */
+  jsEngine?: JsSandboxEngine;
   jsMemoryLimitMb?: number;
   jsTimeoutMs?: number;
   dockerMemoryMb?: number;
@@ -195,9 +200,13 @@ function wrapJavascript(code: string): string {
   try {
     ${code}
   } catch (error) {
+    var __errText = String(error);
+    var __errStack = error && error.stack ? String(error.stack) : '';
     return JSON.stringify({
       ok: false,
-      error: (error && error.stack) || String(error),
+      error: __errStack && __errStack.indexOf(__errText) === -1
+        ? (__errText + '\\n' + __errStack)
+        : (__errStack || __errText),
       logs: __logs
     });
   }
@@ -258,6 +267,7 @@ function scriptFor(language: SandboxLanguage, code: string): string {
  */
 export class IsolatedSandbox {
   private readonly mode: 'auto' | 'docker';
+  private readonly jsEngine: JsSandboxEngine;
   private readonly jsMemoryLimitMb: number;
   private readonly jsTimeoutMs: number;
   private readonly dockerMemoryMb: number;
@@ -269,6 +279,19 @@ export class IsolatedSandbox {
 
   constructor(options: IsolatedSandboxOptions = {}) {
     this.mode = options.mode ?? 'auto';
+    const rawEngine = (
+      options.jsEngine ??
+      process.env.SANDBOX_JS_ENGINE ??
+      'auto'
+    )
+      .trim()
+      .toLowerCase();
+    this.jsEngine =
+      rawEngine === 'quickjs' ||
+      rawEngine === 'isolated-vm' ||
+      rawEngine === 'worker'
+        ? rawEngine
+        : 'auto';
     this.jsMemoryLimitMb = Math.max(
       8,
       options.jsMemoryLimitMb ?? DEFAULT_JS_MEMORY_MB,
@@ -383,6 +406,54 @@ export class IsolatedSandbox {
     }
   }
 
+  private async dispatchJavascript(
+    wrappedCode: string,
+    datasetsJson: string,
+    timeoutMs: number,
+  ): Promise<{ ok: true; raw: string } | { ok: false; stderr: string }> {
+    if (this.jsEngine === 'quickjs') {
+      return runJavascriptInQuickJs({
+        wrappedCode,
+        datasetsJson,
+        timeoutMs,
+        memoryLimitMb: this.jsMemoryLimitMb,
+      });
+    }
+    if (this.jsEngine === 'worker') {
+      return runJavascriptInWorker({
+        wrappedCode,
+        datasetsJson,
+        timeoutMs,
+        memoryLimitMb: this.jsMemoryLimitMb,
+      });
+    }
+    const ivm = await loadIvmModule();
+    if (ivm) {
+      return this.runJavascriptInIvm(ivm, wrappedCode, datasetsJson, timeoutMs);
+    }
+    if (this.jsEngine === 'isolated-vm') {
+      return {
+        ok: false,
+        stderr: 'isolated-vm 原生模块不可用，请切换 SANDBOX_JS_ENGINE=quickjs 或 auto',
+      };
+    }
+    try {
+      return await runJavascriptInQuickJs({
+        wrappedCode,
+        datasetsJson,
+        timeoutMs,
+        memoryLimitMb: this.jsMemoryLimitMb,
+      });
+    } catch {
+      return runJavascriptInWorker({
+        wrappedCode,
+        datasetsJson,
+        timeoutMs,
+        memoryLimitMb: this.jsMemoryLimitMb,
+      });
+    }
+  }
+
   private async executeJavascript(
     request: SandboxExecRequest,
   ): Promise<SandboxExecResult> {
@@ -392,20 +463,11 @@ export class IsolatedSandbox {
     if ('errorResult' in serialized) return serialized.errorResult;
 
     const wrappedCode = wrapJavascript(request.code);
-    const ivm = await loadIvmModule();
-    const execution = ivm
-      ? await this.runJavascriptInIvm(
-          ivm,
-          wrappedCode,
-          serialized.datasetsJson,
-          timeoutMs,
-        )
-      : await runJavascriptInWorker({
-          wrappedCode,
-          datasetsJson: serialized.datasetsJson,
-          timeoutMs,
-          memoryLimitMb: this.jsMemoryLimitMb,
-        });
+    const execution = await this.dispatchJavascript(
+      wrappedCode,
+      serialized.datasetsJson,
+      timeoutMs,
+    );
 
     if (!execution.ok) {
       return {

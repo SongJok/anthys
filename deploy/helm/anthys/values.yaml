@@ -1,0 +1,36 @@
+replicaCount: 1
+
+image:
+  repository: ghcr.io/songjok/anthys
+  pullPolicy: IfNotPresent
+  tag: "latest"
+
+service:
+  type: ClusterIP
+  port: 8787
+
+env:
+  NODE_ENV: "production"
+  ADMIN_PORT: "8787"
+  LOG_LEVEL: "info"
+  CLUSTER_ENABLED: "false"
+  SANDBOX_JS_ENGINE: "auto"
+
+secretEnv:
+  existingSecretName: "anthys-secrets"
+
+resources:
+  requests:
+    cpu: "250m"
+    memory: "512Mi"
+  limits:
+    cpu: "2000m"
+    memory: "2Gi"
+
+persistence:
+  enabled: true
+  stateSize: 5Gi
+  workspaceSize: 10Gi
+
+migration:
+  enabled: true

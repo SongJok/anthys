@@ -1,0 +1,88 @@
+{
+  "schemaVersion": "2.0",
+  "templateName": "anthys_ai_streaming_card",
+  "description": "Anthys DingTalk AI Card 2.0 streaming response template",
+  "config": {
+    "autoLayout": true,
+    "enableForward": true
+  },
+  "header": {
+    "title": {
+      "type": "text",
+      "text": "${title}"
+    },
+    "subtitle": {
+      "type": "text",
+      "text": "${statusLabel}"
+    }
+  },
+  "contents": [
+    {
+      "type": "markdown",
+      "id": "thinking_section",
+      "visible": "${hasThinking}",
+      "text": "> ${thinking}"
+    },
+    {
+      "type": "markdown",
+      "id": "answer_section",
+      "text": "${content}"
+    },
+    {
+      "type": "divider",
+      "id": "footer_divider"
+    },
+    {
+      "type": "action",
+      "id": "feedback_actions",
+      "actions": [
+        {
+          "type": "button",
+          "text": {
+            "type": "plain_text",
+            "text": "👍 有帮助"
+          },
+          "style": "primary",
+          "actionType": "callback",
+          "callbackKey": "feedback_up",
+          "params": {
+            "action": "feedback",
+            "rating": "up",
+            "traceId": "${traceId}"
+          }
+        },
+        {
+          "type": "button",
+          "text": {
+            "type": "plain_text",
+            "text": "👎 待改进"
+          },
+          "style": "default",
+          "actionType": "callback",
+          "callbackKey": "feedback_down",
+          "params": {
+            "action": "feedback",
+            "rating": "down",
+            "traceId": "${traceId}"
+          }
+        },
+        {
+          "type": "button",
+          "text": {
+            "type": "plain_text",
+            "text": "⏹ 停止生成"
+          },
+          "style": "danger",
+          "visible": "${isStreaming}",
+          "actionType": "callback",
+          "callbackKey": "stop_run",
+          "params": {
+            "action": "stop",
+            "runId": "${runId}"
+          }
+        }
+      ]
+    }
+  ],
+  "requiredVariables": ["content"]
+}

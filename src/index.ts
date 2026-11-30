@@ -53,6 +53,20 @@ import {
 } from './whitelist/DirectorySources.js';
 import { WhitelistService } from './whitelist/WhitelistService.js';
 import { DwsGroupDirectorySource } from './groups/DwsGroupDirectorySource.js';
+import { DomainEventBus } from './core/DomainEventBus.js';
+import { BotInstanceManager } from './dingtalk/BotInstanceManager.js';
+import { OtelExporter } from './observability/OtelExporter.js';
+
+interface AnthysDomainEvents {
+  [event: string]: unknown;
+  'config:changed': {
+    section: string;
+    conversationId?: string;
+    after?: unknown;
+  };
+  'groupDirectory:synced': { triggeredAt: number };
+  'bystander:refreshRequested': { source: string };
+}
 
 async function main(): Promise<void> {
   const baseConfig = new EnvConfigProvider();
@@ -413,22 +427,65 @@ async function main(): Promise<void> {
       sharedStateSweepTimer.unref?.();
     }
 
+    let botManager = new BotInstanceManager();
+    try {
+      botManager = BotInstanceManager.fromEnv(process.env);
+      if (botManager.list().length > 0) {
+        logger.info(
+          { botCount: botManager.list().length },
+          'multi-bot profiles loaded',
+        );
+      }
+    } catch (error) {
+      logger.warn(
+        { error: errorText(error) },
+        'MULTI_BOT_CONFIG parse failed, continuing with single bot mode',
+      );
+    }
+
+    const otelExporter = OtelExporter.fromEnv(process.env, {
+      onError: (err) =>
+        logger.warn({ error: err.message }, 'otel span export failed'),
+    });
+    if (otelExporter.isEnabled()) {
+      logger.info({}, 'opentelemetry OTLP trace exporter enabled');
+    }
+
+    const eventBus = new DomainEventBus<AnthysDomainEvents>(logger);
+    eventBus.on('bystander:refreshRequested', () =>
+      ingress.refreshBystanderListenGroups(),
+    );
+
     configCenter.on('llm:changed', (event) => {
       const next = event.after as LLMAndPersonaConfig;
       runtimeRegistry.applyLlmChange(next, configCenter.getModelProfiles());
+      eventBus.emit('config:changed', { section: 'llm', after: next });
       logger.info({ model: next.model, provider: next.provider }, 'llm config applied');
     });
     configCenter.on('loopPolicy:changed', (event) => {
       const next = event.after as ReturnType<typeof configCenter.getLoopPolicy>;
       runtimeRegistry.applyLoopPolicyChange(next);
+      eventBus.emit('config:changed', { section: 'loopPolicy', after: next });
       logger.info({ policy: event.after }, 'loop policy applied');
     });
     configCenter.on('defaultBystanderPolicy:changed', () => {
-      memory.policyProvider.setDefaults(configCenter.getBystanderConfig());
+      const next = configCenter.getBystanderConfig();
+      memory.policyProvider.setDefaults(next);
+      eventBus.emit('config:changed', {
+        section: 'defaultBystanderPolicy',
+        after: next,
+      });
       logger.info({}, 'default bystander policy applied');
     });
     configCenter.on('groupPolicy:changed', (event) => {
-      void ingress.refreshBystanderListenGroups();
+      eventBus.emit('config:changed', {
+        section: 'groupPolicy',
+        conversationId: event.conversationId,
+        after: event.after,
+      });
+      eventBus.emit('bystander:refreshRequested', {
+        source: 'groupPolicy:changed',
+      });
       logger.info(
         { conversationId: event.conversationId, policy: event.after },
         'group policy applied',
@@ -469,7 +526,12 @@ async function main(): Promise<void> {
       groupModelRoutes: runtimes.groupModelRoutes,
       isStreamConnected: ingress.isStreamConnected,
       getAllowedListenConversations: ingress.getAllowedListenConversations,
-      onGroupDirectorySynced: () => ingress.refreshBystanderListenGroups(),
+      onGroupDirectorySynced: () => {
+        eventBus.emit('groupDirectory:synced', { triggeredAt: Date.now() });
+        eventBus.emit('bystander:refreshRequested', {
+          source: 'groupDirectory:synced',
+        });
+      },
       resolveEmployeeDisplayName: ingress.resolveEmployeeDisplayName,
       createStreamer: ingress.createStreamer,
       recordTrace: ingress.recordTrace,
@@ -479,6 +541,7 @@ async function main(): Promise<void> {
       ...(sharedState ? { sharedState } : {}),
       clusterEnabled,
       isLeader,
+      bots: { list: () => botManager.listSummaries() },
     });
 
     cleanupRefs.push(
@@ -502,6 +565,7 @@ async function main(): Promise<void> {
       () => ingress.stopBystanderListener(),
       async () => memory.clusterSync?.flush(),
       async () => adminServer?.close(),
+      async () => otelExporter.close(),
       () => memory.harness.flushMemoryTasks(),
     );
 

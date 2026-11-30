@@ -14,7 +14,12 @@ import { ModelRoutingEngine } from '../harness/ModelRoutingEngine.js';
 import type { RunControlRegistry } from '../harness/RunControlRegistry.js';
 import type { ToolExecutionLedger } from '../harness/ToolExecutionLedger.js';
 import type { PersonaInput } from '../memory/ContextAssembler.js';
-import { createChatModel, inferDialect } from '../react/createChatModel.js';
+import {
+  createChatModel,
+  inferDialect,
+  parseLlmDialect,
+} from '../react/createChatModel.js';
+import { FallbackChatModel } from '../react/FallbackChatModel.js';
 import { createModelRetryPolicy } from '../react/modelRetry.js';
 import { createPlanner } from '../react/Planner.js';
 import { ReActRunner } from '../react/ReActRunner.js';
@@ -94,8 +99,42 @@ export function setupAgentRuntimes(
 
   const initialProfiles = configCenter.getModelProfiles();
   const llmConfig = configCenter.getLLMConfig();
+  const primaryDefaultModel = createChatModel(initialProfiles.default);
+  const fallbackBaseUrl = process.env.LLM_FALLBACK_BASE_URL?.trim();
+  const fallbackApiKey = process.env.LLM_FALLBACK_API_KEY?.trim();
+  const fallbackModelName = process.env.LLM_FALLBACK_MODEL?.trim();
+  const configuredFallbackModel =
+    fallbackBaseUrl && fallbackApiKey && fallbackModelName
+      ? new FallbackChatModel({
+          primary: primaryDefaultModel,
+          fallbacks: [
+            createChatModel({
+              provider:
+                process.env.LLM_FALLBACK_PROVIDER?.trim() === 'anthropic'
+                  ? 'anthropic'
+                  : 'openai-compatible',
+              dialect: parseLlmDialect(
+                process.env.LLM_FALLBACK_DIALECT,
+                fallbackBaseUrl,
+              ),
+              baseUrl: fallbackBaseUrl,
+              apiKey: fallbackApiKey,
+              model: fallbackModelName,
+              temperature: initialProfiles.default.temperature,
+              thinking: initialProfiles.default.thinking,
+            }),
+          ],
+          onFallback: (info) => {
+            metrics.inc('agent_llm_fallback_total', {
+              from: info.fromModel,
+              to: info.toModel,
+            });
+            logger.warn(info, 'llm primary model failed, fell back to secondary');
+          },
+        })
+      : primaryDefaultModel;
   const roleModelRefs: Record<ModelRole, { current: ChatModel }> = {
-    default: { current: createChatModel(initialProfiles.default) },
+    default: { current: configuredFallbackModel },
     admin: { current: createChatModel(initialProfiles.admin) },
     proactive: { current: createChatModel(initialProfiles.proactive) },
   };

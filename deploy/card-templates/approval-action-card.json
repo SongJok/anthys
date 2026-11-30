@@ -1,0 +1,64 @@
+{
+  "schemaVersion": "2.0",
+  "templateName": "anthys_approval_action_card",
+  "description": "Anthys DingTalk Card 2.0 tool confirmation & approval template",
+  "config": {
+    "autoLayout": true,
+    "enableForward": false
+  },
+  "header": {
+    "title": {
+      "type": "text",
+      "text": "${title}"
+    },
+    "subtitle": {
+      "type": "text",
+      "text": "${riskBadge}"
+    }
+  },
+  "contents": [
+    {
+      "type": "markdown",
+      "id": "summary_markdown",
+      "text": "${summary}"
+    },
+    {
+      "type": "action",
+      "id": "approval_buttons",
+      "visible": "${pending}",
+      "actions": [
+        {
+          "type": "button",
+          "text": {
+            "type": "plain_text",
+            "text": "✅ 确认执行"
+          },
+          "style": "primary",
+          "actionType": "callback",
+          "callbackKey": "confirm_action",
+          "params": {
+            "action": "confirm",
+            "token": "${actionToken}",
+            "decision": "approve"
+          }
+        },
+        {
+          "type": "button",
+          "text": {
+            "type": "plain_text",
+            "text": "❌ 取消"
+          },
+          "style": "danger",
+          "actionType": "callback",
+          "callbackKey": "reject_action",
+          "params": {
+            "action": "confirm",
+            "token": "${actionToken}",
+            "decision": "reject"
+          }
+        }
+      ]
+    }
+  ],
+  "requiredVariables": ["title", "summary", "actionToken"]
+}

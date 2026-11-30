@@ -1,5 +1,7 @@
 # 钉钉智能体
 
+> English Documentation: [README.en.md](./README.en.md)
+
 一个面向企业内部的知识与运维助手：以钉钉机器人的形态出现在单聊和群聊里，使用企业的 MCP 服务、钉钉 DWS 能力与隔离沙盒回答跨系统问题；在群里不打扰地旁听，只在真正需要时主动介入；回答过程与管控操作都留痕、可审计，运行期的模型、人设、预算、MCP、群策略与钉钉凭据都能在线热更新而无需重启。
 
 - **开箱即用的钉钉接入**：基于 Stream 模式，不需要公网域名、Webhook 或内网穿透；支持只 `@` 无正文（`mentionOnly`）回溯引用/最近群消息与引用追问上下文串联。
@@ -108,15 +110,17 @@ flowchart LR
 > 建议先按下一节创建 `.env`（至少确认 `DATABASE_URL`），再执行初始化。
 
 ```bash
-# 安装依赖：控制台是独立的子工程，需要单独安装
+# 安装依赖（pnpm monorepo 统一管理根工程、packages/contracts 与 web-console）
 pnpm install
-pnpm -C web-console install
 
 psql "postgres://localhost:5432/dingtalk_agent" -c "CREATE EXTENSION IF NOT EXISTS vector; CREATE EXTENSION IF NOT EXISTS pg_trgm;"
-pnpm run db:push      # 非交互应用表结构；仅在检测到删列等数据丢失语句时中断
-pnpm run db:extend    # 幂等补齐项目检索扩展与索引，旧库升级时使用
+pnpm run db:migrate   # 生产推荐：执行 drizzle/ 版本化增量迁移
+# 若为已启用 db:push 的存量库，先执行一次基线标记再迁移：
+# pnpm run db:baseline && pnpm run db:migrate
 pnpm run db:seed      # 可选：预写入默认人设与模型配置，已有记录不覆盖
 ```
+
+> 也可直接使用容器编排一键拉起 PostgreSQL (pgvector) + Anthys：`docker compose up -d --build`，或使用 `deploy/helm/anthys/` 部署至 Kubernetes。
 
 > 数据库连接串默认为 `postgres://localhost:5432/dingtalk_agent`，可通过 `DATABASE_URL` 覆盖；`psql` 命令请替换为实际连接串。
 > `db:push` 已关闭逐步确认（`strict: false`）：新增表/列会自动应用，真遇到数据丢失语句仍会中断，避免非交互部署误删数据。
@@ -145,7 +149,7 @@ pnpm run db:seed      # 可选：预写入默认人设与模型配置，已有�
 | `DINGTALK_CLIENT_ID` | 必填 | 企业内部应用 AppKey |
 | `DINGTALK_CLIENT_SECRET` | 必填 | 应用 AppSecret |
 | `DINGTALK_ROBOT_CODE` | 必填 | 机器人编码，通常等于 AppKey |
-| `DINGTALK_CARD_TEMPLATE_ID` | 必填 | AI 卡片模板 ID（场景必须为「AI 卡片」，见上） |
+| `DINGTALK_CARD_TEMPLATE_ID` | 可选 | AI 卡片模板 ID（配置后启用流式 AI 卡片，留空降级文本直发；模板场景须为「AI 卡片」） |
 | `DINGTALK_CARD_LAYOUT` | `ai` | 卡片布局：`ai` 单 `content` 流式字段；`v1`/`v2` 多变量模板 |
 | `DINGTALK_CARD_CONTENT_KEY` | `content` | `ai` 布局下的流式字段名，需与模板变量一致 |
 | `DINGTALK_CARD_SHOW_THINKING` | `false` | 是否在卡片中展示具体思维链与工具细节；状态角标始终展示 |
@@ -169,18 +173,18 @@ pnpm run db:seed      # 可选：预写入默认人设与模型配置，已有�
 | `LLM_TEMPERATURE` | `0.3` | 默认角色采样温度 |
 | `LLM_THINKING` | `high` | 思维链强度：`off` / `auto` / `low` / `high` / `max` |
 | `LLM_MAX_TOKENS` | `8192` | 默认角色单次输出上限；留空用供应商默认 |
-| `LLM_DIALECT` | 空 | `openai` / `deepseek` / `moonshot` / `zhipu`；留空按 Base URL 推断 |
+| `LLM_DIALECT` | 空 | `openai` / `deepseek` / `moonshot` / `zhipu` / `dashscope` / `volcengine` / `gemini` / `ollama`；留空按 Base URL 推断 |
 | `LLM_ADMIN_*` | 见 `.env.example` | 管理员单聊与子代理：默认 DeepSeek `deepseek-flash`（暂不使用 Kimi，复用 `${DEEPSEEK_API_KEY}`，`THINKING=max`） |
 | `LLM_PROACTIVE_*` | 见 `.env.example` | 旁听分类、主动回复、规划器与记忆摘要：默认 GLM `glm-5.3-flash`，`LLM_PROACTIVE_THINKING=low` 降低延迟 |
 | `LLM_ENABLE_NATIVE_REASONING` | `true` | 旧变量；仅在未设置 `LLM_THINKING` 时生效 |
 | `PERSONA_NAME` | `小钉` | 机器人名称 |
 | `PERSONA_ROLE_PROMPT` | 见示例 | 人设 Prompt |
 | `PERSONA_SPEAKING_STYLE` | 见示例 | 语气与表达风格 |
-| `ORG_NAME` | `北京陶乐科技有限公司` | 机器人所属组织名，注入系统提示的组织身份段 |
-| `BOT_ADMIN_NAME` | `Joony` | 开发者 / 管理员称呼，员工遇到问题时被引导联系此人 |
-| `DEFAULT_LOCATION_ADDRESS` | `北京市石景山区鲁谷大街瑞达大厦` | 机器人部署地，注入系统提示的默认位置段 |
-| `DEFAULT_LOCATION_CITY` | `北京市` | 默认位置所属城市 |
-| `DEFAULT_LOCATION_LONGITUDE` / `DEFAULT_LOCATION_LATITUDE` | `116.245261` / `39.903114` | 默认位置坐标（GCJ-02），用户问「附近/周边」且未指明地点时作为中心点 |
+| `ORG_NAME` | `本企业组织` | 机器人所属组织名，在 `.env` 中配置并注入系统提示的组织身份段 |
+| `BOT_ADMIN_NAME` | `系统管理员` | 开发者 / 管理员称呼，员工遇到问题时被引导联系此人 |
+| `DEFAULT_LOCATION_ADDRESS` | 空 | 机器人部署地，注入系统提示的默认位置段；留空时不注入 |
+| `DEFAULT_LOCATION_CITY` | 空 | 默认位置所属城市 |
+| `DEFAULT_LOCATION_LONGITUDE` / `DEFAULT_LOCATION_LATITUDE` | 空 | 默认位置坐标（GCJ-02），用户问「附近/周边」且未指明地点时作为中心点 |
 
 `LLM_ADMIN_*` 与 `LLM_PROACTIVE_*` 使用与 `LLM_*` 相同的后缀。任一角色的 `BASE_URL` / `API_KEY` / `MODEL` 缺失时回退默认角色，默认角色不可用时回退 `LLM_PROACTIVE_*`，启动日志会写出回退原因。供应商方言影响请求格式：DeepSeek 发送 `thinking` 与 `reasoning_effort`，Kimi 省略 `temperature` 并使用 `max_completion_tokens`，GLM-5.3 系列强制思考、只能通过 `reasoning_effort` 调节强度（`off` 会降级为 `low`），工具循环会把 `reasoning_content` 原样回传。
 
@@ -525,10 +529,9 @@ sudo useradd -m -s /bin/bash anthys 2>/dev/null || true
 sudo -u anthys git clone git@github.com:SongJok/anthys.git /opt/anthys/app
 sudo cp deploy/.env.production.example /opt/anthys/app/.env
 sudo chown anthys:anthys /opt/anthys/app/.env && sudo chmod 600 /opt/anthys/app/.env
-sudo -u anthys pnpm -C /opt/anthys/app install && sudo -u anthys pnpm -C /opt/anthys/app/web-console install
-# 填好 .env 后建表
-sudo -u anthys pnpm -C /opt/anthys/app run db:push
-sudo -u anthys pnpm -C /opt/anthys/app run db:extend
+sudo -u anthys pnpm -C /opt/anthys/app install --frozen-lockfile
+# 填好 .env 后执行版本化数据库迁移
+sudo -u anthys pnpm -C /opt/anthys/app run db:migrate
 sudo -u anthys pnpm -C /opt/anthys/app build
 sudo cp deploy/dingtalk-agent.service /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now dingtalk-agent
@@ -862,7 +865,7 @@ ReAct 循环内置看门狗（`src/watchdog/RunWatchdog.ts`），只观察不执
 
 机器人被明确告知自己部署在哪个组织、面对的是内部同事，这段说明固定写入系统提示，不被人设覆盖：
 
-- `ORG_NAME`（默认 `北京陶乐科技有限公司`）与 `BOT_ADMIN_NAME`（默认 `Joony`）决定组织名与管理员称呼；迁移到其他组织时改这两个变量即可。
+- `ORG_NAME`（默认 `本企业组织`）与 `BOT_ADMIN_NAME`（默认 `系统管理员`）决定组织名与管理员称呼；可在 `.env` 中配置企业名称、`ENTERPRISE_KB_NAME` 与管理员称呼。
 - 员工问「我们公司怎么样」「公司这条业务线」时，机器人以本公司一员与内部同事视角回答：业务基本盘与产品定位、核心价值链与跨岗位协同、已沉淀的运营 / 产研 / 合规机制、当前需要协同攻坚的痛点，以及对同事日常工作的实际指引（去哪查、找谁对接、注意哪些口径）。
 - 严禁外部求职尽调（值不值得去、加班待遇）、外部商务合作评估、外部投资尽调或第三方旁观分析师口吻；引用公司介绍里的静态规模数据时会说明是基线口径而非实时经营报表。
 - 遇到回答有误、权限不足、工具失败、授权失效、知识库过期等问题，机器人在做完自己能做的处理后，会引导员工联系管理员并说明需要反馈的现象、时间与所在会话；不会冒充管理员，也不替管理员承诺修复时间。
@@ -872,7 +875,7 @@ ReAct 循环内置看门狗（`src/watchdog/RunWatchdog.ts`），只观察不执
 
 系统提示里固定写明机器人部署地，用户问「附近 / 周边 / 就近」而没指明地点时以它为坐标中心：
 
-- `DEFAULT_LOCATION_ADDRESS`（默认 `北京市石景山区鲁谷大街瑞达大厦`）、`DEFAULT_LOCATION_CITY`（默认 `北京市`）、`DEFAULT_LOCATION_LONGITUDE` / `DEFAULT_LOCATION_LATITUDE`（默认 `116.245261` / `39.903114`，GCJ-02 坐标系）。
+- 可在 `.env` 中配置 `DEFAULT_LOCATION_ADDRESS`、`DEFAULT_LOCATION_CITY`、`DEFAULT_LOCATION_LONGITUDE` / `DEFAULT_LOCATION_LATITUDE`（GCJ-02 坐标系）；未配置时不注入假定默认位置。
 - 坐标由高德 `mcp__amap__maps_geo` 地理编码得到；用户明确说了别的地点时以用户说的为准。
 - `amap-lbs-skill` 的周边搜索同样使用这组默认坐标作为中心点。
 
@@ -1529,6 +1532,29 @@ pnpm eval:flow -- --days=7 --cases=eval/flow/cases.json
 - GitHub 工具只读并受 GitHub API 速率与网络可达性限制；私有仓库需配置 Token，企业内网实例需把 API 主机加入 `GITHUB_ALLOWED_HOSTS`。
 - 管理控制台是现代浏览器单页应用，不提供旧版浏览器兼容。
 - 真实钉钉、真实模型与企业 MCP 的联通性取决于部署环境的网络与凭据，需要在实际环境中验证。
+
+---
+
+## 企业级扩展与安全加固（可选开启）
+
+| 能力 | 配置入口 | 说明 |
+| --- | --- | --- |
+| 容器与 Kubernetes 部署 | `Dockerfile`、`docker-compose.yml`、`deploy/helm/anthys/` | 一键拉起 Postgres (`pgvector`) + 应用并内置迁移 Job |
+| 钉钉 OAuth2 扫码登录 + 4 角色 RBAC | `DINGTALK_SSO_*`、`POST /api/v1/auth/logout-all` | 支持 `admin` / `group_admin` / `editor` / `viewer` 四级权限、CSRF Origin 校验与全设备会话吊销 |
+| 动态凭据落库加密 | `ENCRYPTION_MASTER_KEY`、`ENCRYPTION_PREVIOUS_KEY` | 使用 AES-256-GCM 密文封套存储运行时凭据并支持密钥轮换 |
+| 零原生编译 JS 沙盒 | `SANDBOX_JS_ENGINE=auto\|quickjs\|isolated-vm\|worker` | 通过 `quickjs-emscripten` WebAssembly 沙盒运行不可信 JS，无需本机 C++ 编译器 |
+| 多机器人实例托管 | `MULTI_BOT_CONFIG`、`GET /api/v1/admin/bots` | 单进程托管多部门/职能机器人，秘密字段对外自动脱敏 |
+| 原生钉钉 OpenAPI 适配器 | `DINGTALK_WORKSPACE_ADAPTER=dws\|openapi\|auto` | 不依赖 `dws` 外部二进制即可调用通讯录、日程、待办与审批接口 |
+| Card 2.0 互动卡片模板 | `deploy/card-templates/*.json`、`InteractiveCardBuilder` | 提供 AI 流式回复卡与审批确认卡模板 |
+| 多模型降级熔断链 | `LLM_FALLBACK_*`、`FallbackChatModel` | 支持 `dashscope` / `volcengine` / `gemini` / `ollama` 方言及主模型失败自动降级 |
+| ACL 隔离企业 RAG | `KNOWLEDGE_CONNECTORS_CONFIG`、`EnterpriseKnowledgeToolProvider` | 支持钉钉 Wiki / Confluence 连接器、父子分段、RRF 混合召回与文档级 ACL 隔离 |
+| OpenTelemetry 与部门计费 | `OTEL_EXPORTER_OTLP_ENDPOINT`、`GET /api/v1/admin/usage/departments` | 支持 OTLP/HTTP Span 上报、Prometheus 直方图与部门级成本汇总导出 |
+
+---
+
+## 开源协议
+
+本项目基于 [Apache License 2.0](./LICENSE) 协议开源。安全漏洞反馈请参见 [SECURITY.md](./SECURITY.md)，贡献规范请参见 [CONTRIBUTING.md](./CONTRIBUTING.md)。
 
 ---
 

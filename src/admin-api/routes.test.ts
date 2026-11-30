@@ -2,7 +2,7 @@ import { createHash, createHmac } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Hono } from 'hono';
 import { readNumber } from './routes/configRoutes.js';
 import type { DynamicConfigCenter } from '../config/DynamicConfigCenter.js';
@@ -1362,21 +1362,21 @@ describe('术语知识库管理接口', () => {
       formatTraceSenderNick({
         senderNick: '定时任务',
         source: 'scheduled_task',
-        employeeName: 'Joony',
+        employeeName: 'Alice',
       }),
-    ).toBe('定时任务（Joony）');
+    ).toBe('定时任务（Alice）');
     expect(
       formatTraceSenderNick({
-        senderNick: '定时任务（Joony）',
+        senderNick: '定时任务（Alice）',
         source: 'scheduled_task',
-        employeeName: 'Joony',
+        employeeName: 'Alice',
       }),
-    ).toBe('定时任务（Joony）');
+    ).toBe('定时任务（Alice）');
     expect(
       formatTraceSenderNick({
-        senderNick: 'Joony',
+        senderNick: 'Alice',
       }),
-    ).toBe('Joony');
+    ).toBe('Alice');
 
     const collector = new TraceCollector(() => NOW);
     const trace = collector.build({
@@ -1390,7 +1390,7 @@ describe('术语知识库管理接口', () => {
         text: '每日AI新闻',
         rawPayload: {
           source: 'scheduled_task',
-          creatorNick: 'Joony',
+          creatorNick: 'Alice',
         },
         timestamp: NOW,
       },
@@ -1401,7 +1401,7 @@ describe('术语知识库管理接口', () => {
       },
       proactive: true,
     });
-    expect(trace.senderNick).toBe('定时任务（Joony）');
+    expect(trace.senderNick).toBe('定时任务（Alice）');
   });
 });
 
@@ -1410,6 +1410,9 @@ describe('安全加固：RBAC、HttpOnly Cookie 会话与反代头校验', () =>
     authToken?: string;
     viewerToken?: string;
     trustActorHeader?: boolean;
+    trustProxy?: boolean;
+    allowedOrigins?: string[];
+    sso?: NonNullable<Parameters<typeof createAdminApp>[0]['sso']>;
     now?: () => number;
     sessionTtlMs?: number;
     nodeEnv?: string;
@@ -1434,6 +1437,7 @@ describe('安全加固：RBAC、HttpOnly Cookie 会话与反代头校验', () =>
       configCenter: center,
       traces: new FakeTraces(),
       groups: new FakeGroups(),
+      glossary: new FakeGlossary(),
       mcp: {
         status: () => [],
         applyServers: async () => undefined,
@@ -1443,6 +1447,9 @@ describe('安全加固：RBAC、HttpOnly Cookie 会话与反代头校验', () =>
       ...(extra?.trustActorHeader !== undefined
         ? { trustActorHeader: extra.trustActorHeader }
         : {}),
+      ...(extra?.trustProxy !== undefined ? { trustProxy: extra.trustProxy } : {}),
+      ...(extra?.allowedOrigins ? { allowedOrigins: extra.allowedOrigins } : {}),
+      ...(extra?.sso ? { sso: extra.sso } : {}),
       ...(extra?.now ? { now: extra.now } : {}),
       ...(extra?.sessionTtlMs ? { sessionTtlMs: extra.sessionTtlMs } : {}),
       ...(extra?.nodeEnv !== undefined ? { nodeEnv: extra.nodeEnv } : {}),
@@ -1674,8 +1681,9 @@ describe('安全加固：RBAC、HttpOnly Cookie 会话与反代头校验', () =>
     expect(await body(res)).toMatchObject({ authRequired: false });
   });
 
-  it('登录失败按 IP 限流：超过阈值返回 429，且不影响其他 IP', async () => {
+  it('登录失败按 IP 限流：trustProxy=true 时按 XFF 分桶，超过阈值返回 429', async () => {
     const { app } = await buildHardenedApp({
+      trustProxy: true,
       loginRateLimit: { maxAttempts: 3, windowMs: 60_000 },
     });
     const badLogin = (ip: string) =>
@@ -1742,6 +1750,117 @@ describe('安全加固：RBAC、HttpOnly Cookie 会话与反代头校验', () =>
     expect((await badLogin()).status).toBe(429);
     clock += 60_001;
     expect((await badLogin()).status).toBe(401);
+  });
+
+  it('默认 trustProxy=false 时忽略伪造的 X-Forwarded-For，防止绕过限流', async () => {
+    const { app } = await buildHardenedApp({
+      loginRateLimit: { maxAttempts: 2, windowMs: 60_000 },
+    });
+    const spoofed = (ip: string) =>
+      app.request('/api/v1/auth/session', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-forwarded-for': ip },
+        body: JSON.stringify({ token: 'wrong' }),
+      });
+    expect((await spoofed('10.0.0.1')).status).toBe(401);
+    expect((await spoofed('10.0.0.2')).status).toBe(401);
+    expect((await spoofed('10.0.0.3')).status).toBe(429);
+  });
+
+  it('Cookie 会话拒绝跨源写请求（CSRF Origin 校验），并支持 logout-all 全员吊销', async () => {
+    let clock = NOW;
+    const { app } = await buildHardenedApp({
+      now: () => clock,
+    });
+    const loginRes = await app.request('http://console.local/api/v1/auth/session', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token: TOKEN }),
+    });
+    const cookie = (loginRes.headers.get('set-cookie') ?? '').split(';')[0]!;
+
+    const csrfBlocked = await app.request('http://console.local/api/v1/admin/config/dingtalk', {
+      method: 'PUT',
+      headers: {
+        cookie,
+        origin: 'https://evil.example.com',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ webSearchEnabled: false }),
+    });
+    expect(csrfBlocked.status).toBe(403);
+
+    const sameOriginOk = await app.request('http://console.local/api/v1/admin/config/dingtalk', {
+      method: 'PUT',
+      headers: {
+        cookie,
+        origin: 'http://console.local',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ webSearchEnabled: false }),
+    });
+    expect(sameOriginOk.status).toBe(200);
+
+    clock += 1000;
+    const revokeRes = await app.request('http://console.local/api/v1/auth/logout-all', {
+      method: 'POST',
+      headers: { cookie, origin: 'http://console.local' },
+    });
+    expect(revokeRes.status).toBe(200);
+
+    const afterRevoke = await app.request('http://console.local/api/v1/admin/config/llm', {
+      headers: { cookie },
+    });
+    expect(afterRevoke.status).toBe(401);
+  });
+
+  it('SSO 登录后按 RBAC 角色约束写入范围，并写入真实 staffId 审计', async () => {
+    const fetchMock = vi.fn(async (url: string | URL) => {
+      if (String(url).includes('userAccessToken')) {
+        return new Response(JSON.stringify({ accessToken: 'uat' }), { status: 200 });
+      }
+      return new Response(
+        JSON.stringify({ unionId: 'staff-ed', nick: '知识编辑' }),
+        { status: 200 },
+      );
+    }) as unknown as typeof fetch;
+
+    const { app, auditStore } = await buildHardenedApp({
+      sso: {
+        enabled: true,
+        clientId: 'sso-cid',
+        clientSecret: 'sso-sec',
+        callbackUrl: 'http://console.local/api/v1/auth/dingtalk/callback',
+        editorStaffIds: ['staff-ed'],
+        viewerStaffIds: [],
+        groupAdminMap: {},
+        fetchImpl: fetchMock,
+      },
+    });
+    const loginRes = await app.request('http://console.local/api/v1/auth/dingtalk/login?format=json');
+    const { state } = (await loginRes.json()) as { state: string };
+    const cbRes = await app.request(
+      `http://console.local/api/v1/auth/dingtalk/callback?authCode=code1&state=${encodeURIComponent(state)}&format=json`,
+    );
+    expect(cbRes.status).toBe(200);
+    const cookie = (cbRes.headers.get('set-cookie') ?? '').split(';')[0]!;
+
+    // editor 不能改全局钉钉系统配置
+    const forbiddenSystemWrite = await app.request('http://console.local/api/v1/admin/config/dingtalk', {
+      method: 'PUT',
+      headers: { cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ webSearchEnabled: false }),
+    });
+    expect(forbiddenSystemWrite.status).toBe(403);
+
+    // editor 可以更新术语知识库且审计记录真实 staffId
+    const allowedGlossaryWrite = await app.request('http://console.local/api/v1/admin/glossary', {
+      method: 'POST',
+      headers: { cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ standardName: 'GMV', definition: '成交总额' }),
+    });
+    expect(allowedGlossaryWrite.status).toBe(200);
+    expect(auditStore.entries[0]?.adminStaffId).toBe('staff-ed');
   });
 });
 

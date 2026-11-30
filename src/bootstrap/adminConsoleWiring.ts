@@ -15,6 +15,7 @@ import type {
   DrizzleReActTraceStore,
 } from '../db/configSchema.js';
 import { GroupModelRouteService } from '../groups/GroupModelRouteService.js';
+import { DepartmentBilling } from '../billing/DepartmentBilling.js';
 import type { AgentHarness, HarnessLogger } from '../harness/AgentHarness.js';
 import type { TaskService } from '../tasks/TaskService.js';
 import type {
@@ -141,6 +142,7 @@ export interface AdminConsoleWiringDeps {
   sharedState?: SharedStateStore;
   clusterEnabled: boolean;
   isLeader: () => boolean;
+  bots?: { list(): unknown[] };
 }
 
 /** 组装并启动后台 HTTP Console 服务 */
@@ -173,7 +175,14 @@ export function startConfiguredAdminServer(
     sharedState,
     clusterEnabled,
     isLeader,
+    bots,
   } = deps;
+
+  const departmentBilling = new DepartmentBilling();
+  const allowedOrigins = (process.env.ADMIN_ALLOWED_ORIGINS ?? '')
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean);
 
   const llmTester = async (input: {
     question: string;
@@ -322,7 +331,14 @@ export function startConfiguredAdminServer(
     usage: {
       summary: (days = 1) =>
         memory.usageLedger.summarySince(Date.now() - days * 24 * 60 * 60 * 1_000),
+      departmentSummary: async (days = 1) => {
+        const summary = await memory.usageLedger.summarySince(
+          Date.now() - days * 24 * 60 * 60 * 1_000,
+        );
+        return departmentBilling.summarize(summary);
+      },
     },
+    ...(bots ? { bots } : {}),
     governance: tools.retentionService,
     metrics,
     ...(sharedState ? { sharedState } : {}),
@@ -353,6 +369,8 @@ export function startConfiguredAdminServer(
     authToken: process.env.ADMIN_API_TOKEN,
     viewerToken: process.env.ADMIN_VIEWER_TOKEN,
     trustActorHeader: envEnabled(process.env.ADMIN_TRUST_ACTOR_HEADER, false),
+    trustProxy: envEnabled(process.env.ADMIN_TRUST_PROXY, false),
+    ...(allowedOrigins.length > 0 ? { allowedOrigins } : {}),
     logger: harnessLogger,
   });
 }

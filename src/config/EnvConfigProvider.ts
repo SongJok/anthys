@@ -132,7 +132,11 @@ function parseDialect(value: string | undefined, baseUrl: string): LlmDialect {
     explicit === 'openai' ||
     explicit === 'deepseek' ||
     explicit === 'moonshot' ||
-    explicit === 'zhipu'
+    explicit === 'zhipu' ||
+    explicit === 'dashscope' ||
+    explicit === 'volcengine' ||
+    explicit === 'gemini' ||
+    explicit === 'ollama'
   ) {
     return explicit;
   }
@@ -140,6 +144,14 @@ function parseDialect(value: string | undefined, baseUrl: string): LlmDialect {
   if (url.includes('deepseek')) return 'deepseek';
   if (url.includes('moonshot') || url.includes('kimi')) return 'moonshot';
   if (url.includes('bigmodel') || url.includes('zhipu')) return 'zhipu';
+  if (url.includes('dashscope')) return 'dashscope';
+  if (url.includes('volces.com') || url.includes('volcengine') || url.includes('ark.')) {
+    return 'volcengine';
+  }
+  if (url.includes('generativelanguage.googleapis.com') || url.includes('gemini')) {
+    return 'gemini';
+  }
+  if (url.includes('11434') || url.includes('ollama')) return 'ollama';
   return 'openai';
 }
 
@@ -585,7 +597,6 @@ export class EnvConfigProvider implements IConfigProvider {
     if (!ding.clientId) missing.push('DINGTALK_CLIENT_ID');
     if (!ding.clientSecret) missing.push('DINGTALK_CLIENT_SECRET');
     if (!ding.robotCode) missing.push('DINGTALK_ROBOT_CODE');
-    if (!ding.cardTemplateId) missing.push('DINGTALK_CARD_TEMPLATE_ID');
     if (!llm.baseUrl) missing.push('LLM_BASE_URL');
     if (!llm.apiKey) missing.push('LLM_API_KEY（或其引用的密钥变量）');
     if (!llm.model) missing.push('LLM_MODEL');

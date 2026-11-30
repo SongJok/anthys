@@ -9,9 +9,10 @@ import {
   resolveDefaultLocation,
 } from '../persona/DefaultLocation.js';
 import {
-  formatShanghaiMessageStamp,
-  shanghaiPromptClock,
-} from '../time/shanghaiTime.js';
+  formatZonedMessageStamp,
+  resolveTimezone,
+  zonedPromptClock,
+} from '../time/timezone.js';
 
 export interface PersonaInput {
   name: string;
@@ -77,7 +78,8 @@ const TOOL_GUIDANCE = [
 
 /** 只含跨轮稳定的内容；时钟与三层记忆属于易变尾部，放在历史之后，避免击穿 KV 缓存前缀 */
 export function buildSystemPrompt(persona: PersonaInput): string {
-  return [
+  const locationPrompt = buildDefaultLocationPrompt(resolveDefaultLocation());
+  const sections = [
     `你是「${persona.name}」，企业内部钉钉智能助手。`,
     persona.rolePrompt,
     `说话风格：${persona.speakingStyle}`,
@@ -85,11 +87,11 @@ export function buildSystemPrompt(persona: PersonaInput): string {
     SAFETY_GUARDRAILS,
     '',
     buildOrgIdentityPrompt(resolveOrgIdentity()),
-    '',
-    buildDefaultLocationPrompt(resolveDefaultLocation()),
+    ...(locationPrompt ? ['', locationPrompt] : []),
     '',
     TOOL_GUIDANCE,
-  ].join('\n');
+  ];
+  return sections.join('\n');
 }
 
 export class ContextAssembler {
@@ -122,10 +124,11 @@ export class ContextAssembler {
       window,
       input.conversationKey,
     );
+    const timeZone = resolveTimezone();
     for (const item of history) {
       const stamp =
         item.createdAt > 0
-          ? `[${formatShanghaiMessageStamp(item.createdAt)}] `
+          ? `[${formatZonedMessageStamp(item.createdAt, timeZone)}] `
           : '';
       const rawContent = item.content.replace(
         /^(?:\[\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?:\s+周[一二三四五六日天])?\]\s*)+/u,
@@ -155,7 +158,7 @@ export class ContextAssembler {
     const volatileContext = [
       input.extraSystemPrompt?.trim(),
       this.renderMemorySections(input.memoryContext),
-      shanghaiPromptClock(now()),
+      zonedPromptClock(now(), timeZone),
     ]
       .filter((section): section is string => Boolean(section))
       .join('\n\n');

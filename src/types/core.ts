@@ -63,7 +63,15 @@ export interface InboundMessage {
 export type ThinkingMode = 'off' | 'auto' | 'low' | 'high' | 'max';
 
 /** OpenAI 兼容接口的供应商方言，用于决定 thinking / temperature / 字段名 */
-export type LlmDialect = 'openai' | 'deepseek' | 'moonshot' | 'zhipu';
+export type LlmDialect =
+  | 'openai'
+  | 'deepseek'
+  | 'moonshot'
+  | 'zhipu'
+  | 'dashscope'
+  | 'volcengine'
+  | 'gemini'
+  | 'ollama';
 
 /** 按角色选择模型：默认、管理员单聊、旁听与主动回复 */
 export type ModelRole = 'default' | 'admin' | 'proactive';

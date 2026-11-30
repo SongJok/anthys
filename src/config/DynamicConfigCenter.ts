@@ -117,6 +117,14 @@ function inferDialect(baseUrl: string): ModelProfile['dialect'] {
   if (url.includes('deepseek')) return 'deepseek';
   if (url.includes('moonshot') || url.includes('kimi')) return 'moonshot';
   if (url.includes('bigmodel') || url.includes('zhipu')) return 'zhipu';
+  if (url.includes('dashscope')) return 'dashscope';
+  if (url.includes('volces.com') || url.includes('volcengine') || url.includes('ark.')) {
+    return 'volcengine';
+  }
+  if (url.includes('generativelanguage.googleapis.com') || url.includes('gemini')) {
+    return 'gemini';
+  }
+  if (url.includes('11434') || url.includes('ollama')) return 'ollama';
   return 'openai';
 }
 
@@ -372,7 +380,12 @@ export class DynamicConfigCenter
     if (!ding.clientId) missing.push('dingtalk.clientId');
     if (!ding.clientSecret) missing.push('dingtalk.clientSecret');
     if (!ding.robotCode) missing.push('dingtalk.robotCode');
-    if (!ding.cardTemplateId) missing.push('dingtalk.aiCardTemplateId');
+    if (!ding.cardTemplateId) {
+      this.logger?.warn(
+        {},
+        'dingtalk.aiCardTemplateId 未配置，AI 卡片流式渲染已关闭，将自动降级为 Markdown 文本回复',
+      );
+    }
     if (!llm.baseUrl) missing.push('llm.baseUrl');
     if (!llm.apiKey) missing.push('llm.apiKey');
     if (!llm.model) missing.push('llm.model');

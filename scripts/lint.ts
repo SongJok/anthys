@@ -9,8 +9,16 @@ interface LintViolation {
 }
 
 const ROOT = process.cwd();
-const SCAN_DIRS = ['src', 'scripts', 'web-console/src'];
+const SCAN_DIRS = ['src', 'packages', 'scripts', 'web-console/src', 'skills'];
 const IGNORE_DIRS = new Set(['node_modules', 'dist', '.git', '.state']);
+const HARDCODED_ORG_TERMS = [
+  '\u9676\u4e50\u79d1\u6280',
+  '\u745e\u8fbe\u5927\u53a6',
+  '116.245261',
+  '39.903114',
+  '\u70b9\u70b9\u5f00\u9ed1',
+  '\u5154\u5c0f\u94f2',
+];
 
 function collectFiles(dir: string): string[] {
   const results: string[] = [];
@@ -20,7 +28,7 @@ function collectFiles(dir: string): string[] {
     const stats = statSync(fullPath);
     if (stats.isDirectory()) {
       results.push(...collectFiles(fullPath));
-    } else if (/\.(ts|tsx)$/.test(entry) && !entry.endsWith('.d.ts')) {
+    } else if (/\.(ts|tsx|md)$/.test(entry) && !entry.endsWith('.d.ts')) {
       results.push(fullPath);
     }
   }
@@ -61,6 +69,17 @@ function scanFile(filePath: string): LintViolation[] {
         line,
         rule: 'no-focused-test',
         message: '测试文件禁止遗留 .only / fit / fdescribe',
+      });
+    }
+    if (
+      rel !== 'scripts/lint.ts' &&
+      HARDCODED_ORG_TERMS.some((term) => text.includes(term))
+    ) {
+      violations.push({
+        file: rel,
+        line,
+        rule: 'no-hardcoded-org-data',
+        message: '开源代码/技能中禁止硬编码特定企业名称、业务线或部署地坐标，请改为环境变量配置',
       });
     }
   });

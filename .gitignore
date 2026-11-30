@@ -16,3 +16,8 @@ tmp/
 .playwright-mcp/
 .state/
 .idea/
+.secrets/
+*.pem
+*.key
+projects/company/
+.agents/skills/anthys-ecs-ops/

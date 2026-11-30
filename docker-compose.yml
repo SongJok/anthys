@@ -1,0 +1,52 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-anthys}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-anthys_change_me}
+      POSTGRES_DB: ${POSTGRES_DB:-dingtalk_agent}
+    volumes:
+      - anthys_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-anthys} -d ${POSTGRES_DB:-dingtalk_agent}"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  migrate:
+    build:
+      context: .
+      target: build
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-anthys}:${POSTGRES_PASSWORD:-anthys_change_me}@postgres:5432/${POSTGRES_DB:-dingtalk_agent}
+    command: >
+      sh -c "pnpm run db:baseline && pnpm run db:migrate && pnpm run db:extend"
+    restart: "no"
+
+  anthys:
+    build:
+      context: .
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgres://${POSTGRES_USER:-anthys}:${POSTGRES_PASSWORD:-anthys_change_me}@postgres:5432/${POSTGRES_DB:-dingtalk_agent}
+      ADMIN_PORT: ${ADMIN_PORT:-8787}
+    ports:
+      - "${ADMIN_PORT:-8787}:8787"
+    volumes:
+      - anthys_state:/app/.state
+      - anthys_workspace:/app/.workspace
+
+volumes:
+  anthys_pg_data:
+  anthys_state:
+  anthys_workspace:

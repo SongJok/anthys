@@ -1,8 +1,9 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { is } from 'drizzle-orm';
 import { PgTable, getTableConfig } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'vitest';
 import * as schemaIndex from './schemaIndex.js';
+import { selectSatisfiedEntries } from './baseline.js';
 
 const journal = JSON.parse(
   readFileSync(new URL('../../drizzle/meta/_journal.json', import.meta.url), 'utf8'),
@@ -93,5 +94,54 @@ describe('版本化迁移完整性', () => {
     expect(extensions).toContain('pending_actions_conv_idx');
     expect(extensions).toContain('semantic_memories_embedding_idx');
     expect(extensions).toContain('glossary_terms_embedding_idx');
+  });
+
+  it('每个 journal 条目均有对应 snapshot 快照且存量 baseline 按表结构连续标记', () => {
+    for (const entry of journal.entries) {
+      const prefix = String(entry.idx).padStart(4, '0');
+      const snapshotUrl = new URL(
+        `../../drizzle/meta/${prefix}_snapshot.json`,
+        import.meta.url,
+      );
+      expect(existsSync(snapshotUrl), `缺少快照 ${prefix}_snapshot.json`).toBe(true);
+    }
+
+    const satisfiedPartial = selectSatisfiedEntries(journal.entries, {
+      tables: new Set(['conversations', 'agent_jobs', 'tool_execution_ledger']),
+      columns: new Set([
+        'project_chunks.embedding',
+        'project_chunks.tsv',
+        'pending_actions.status',
+      ]),
+      activationDefaultTrue: false,
+    });
+    expect(satisfiedPartial.map((e) => e.idx)).toEqual([0, 1, 2, 3]);
+
+    const satisfiedFull = selectSatisfiedEntries(journal.entries, {
+      tables: new Set([
+        'conversations',
+        'agent_jobs',
+        'tool_execution_ledger',
+        'agent_job_checkpoints',
+        'testcase_workspaces',
+        'testcase_workspace_versions',
+      ]),
+      columns: new Set([
+        'project_chunks.embedding',
+        'project_chunks.tsv',
+        'pending_actions.status',
+        'usage_ledger.estimated',
+        'semantic_memories.review_status',
+        'semantic_memories.reinforcement_count',
+        'bystander_policies.qa_mode_enabled',
+        'bystander_policies.qa_mode_expires_at',
+        'bystander_policies.activation_enabled',
+        'bystander_policies.activation_shadow_mode',
+      ]),
+      activationDefaultTrue: true,
+    });
+    expect(satisfiedFull.map((e) => e.idx)).toEqual(
+      journal.entries.map((e) => e.idx),
+    );
   });
 });

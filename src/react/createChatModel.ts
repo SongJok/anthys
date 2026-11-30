@@ -20,7 +20,35 @@ export function inferDialect(baseUrl: string): LlmDialect {
   if (url.includes('deepseek')) return 'deepseek';
   if (url.includes('moonshot') || url.includes('kimi')) return 'moonshot';
   if (url.includes('bigmodel') || url.includes('zhipu')) return 'zhipu';
+  if (url.includes('dashscope')) return 'dashscope';
+  if (url.includes('volces.com') || url.includes('volcengine') || url.includes('ark.')) {
+    return 'volcengine';
+  }
+  if (url.includes('generativelanguage.googleapis.com') || url.includes('gemini')) {
+    return 'gemini';
+  }
+  if (url.includes('11434') || url.includes('ollama')) return 'ollama';
   return 'openai';
+}
+
+export function parseLlmDialect(
+  value: string | undefined,
+  baseUrl: string,
+): LlmDialect {
+  const explicit = (value ?? '').trim().toLowerCase();
+  if (
+    explicit === 'openai' ||
+    explicit === 'deepseek' ||
+    explicit === 'moonshot' ||
+    explicit === 'zhipu' ||
+    explicit === 'dashscope' ||
+    explicit === 'volcengine' ||
+    explicit === 'gemini' ||
+    explicit === 'ollama'
+  ) {
+    return explicit;
+  }
+  return inferDialect(baseUrl);
 }
 
 function resolveThinking(

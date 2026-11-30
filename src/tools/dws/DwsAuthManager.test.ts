@@ -38,7 +38,7 @@ const AUTHENTICATED: DwsStatusExecution = {
     refresh_token_valid: true,
     expires_at: '2026-10-30T19:07:39.581308+08:00',
     refresh_expires_at: '2026-11-29T17:07:39.581308+08:00',
-    user_name: 'Joony',
+    user_name: 'Alice',
     corp_name: 'demo',
   }),
   stderr: '',
@@ -102,7 +102,7 @@ describe('interpretDwsAuthStatus', () => {
   it('识别已授权状态', () => {
     const status = interpretDwsAuthStatus(AUTHENTICATED, 1);
     expect(status.state).toBe('authenticated');
-    expect(status.userName).toBe('Joony');
+    expect(status.userName).toBe('Alice');
     expect(status.corpName).toBe('demo');
   });
 

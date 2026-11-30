@@ -915,5 +915,19 @@ describe('CardStreamer', () => {
       expect(streamer.fullAnswerText()).toBe(fullText);
       expect(streamer.takeOverflowAnswer().length).toBeGreaterThan(0);
     });
+
+    it('cardTemplateId 为空时跳过创建卡片并保持 isAvailable=false', async () => {
+      const fake = fakeApi();
+      const streamer = new CardStreamer({
+        api: fake.api,
+        message: inbound(),
+        cardTemplateId: '',
+        robotCode: 'robot-1',
+        layout: 'ai',
+      });
+      await streamer.start();
+      expect(streamer.isAvailable).toBe(false);
+      expect(fake.created).toHaveLength(0);
+    });
   });
 });

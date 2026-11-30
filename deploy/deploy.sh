@@ -49,9 +49,8 @@ as_app git -C "$APP_PATH" checkout "$BRANCH"
 as_app git -C "$APP_PATH" pull --ff-only origin "$BRANCH"
 
 log "安装依赖"
-# db:push / db:extend / build 需要 drizzle-kit、tsx、typescript 等 devDependencies
+# db:push / db:extend / db:migrate / build 需要 drizzle-kit、tsx、typescript 等 devDependencies
 as_app pnpm -C "$APP_PATH" install --frozen-lockfile
-as_app pnpm -C "$APP_PATH/web-console" install --frozen-lockfile
 
 log "准备运行时目录"
 as_app mkdir -p "$APP_PATH/.workspace" "$APP_PATH/.state/dws-profiles"

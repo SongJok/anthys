@@ -15,5 +15,21 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     emptyOutDir: true,
+    chunkSizeWarningLimit: 900,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined;
+          if (id.includes('@ant-design/icons')) return 'vendor-icons';
+          if (id.includes('antd') || id.includes('rc-') || id.includes('@rc-component')) {
+            return 'vendor-antd';
+          }
+          if (id.includes('/react/') || id.includes('/react-dom/') || id.includes('/scheduler/')) {
+            return 'vendor-react';
+          }
+          return 'vendor-misc';
+        },
+      },
+    },
   },
 });

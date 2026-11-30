@@ -1,11 +1,13 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import {
   Button,
+  Divider,
   Input,
   Layout,
   Menu,
   Modal,
   Space,
+  Spin,
   Tag,
   Typography,
   message,
@@ -30,25 +32,34 @@ import {
   TeamOutlined,
   UserAddOutlined,
 } from '@ant-design/icons';
-import { api, getToken, setToken, type AdminSessionStatus } from './api';
+import {
+  api,
+  getToken,
+  setToken,
+  ssoLoginUrl,
+  type AdminRole,
+  type AdminSessionStatus,
+} from './api';
+import { ConsoleErrorBoundary } from './components/ErrorBoundary';
 import DashboardPage from './pages/DashboardPage';
-import SystemSettingsPage from './pages/SystemSettingsPage';
-import UserWhitelistPage from './pages/UserWhitelistPage';
-import LlmPersonaPage from './pages/LlmPersonaPage';
-import McpConfigPage from './pages/McpConfigPage';
-import GroupsPage from './pages/GroupsPage';
-import GroupWorkspacePage from './pages/GroupWorkspacePage';
-import TracesPage from './pages/TracesPage';
-import ChatPage from './pages/ChatPage';
-import DataGovernancePage from './pages/DataGovernancePage';
-import GlossaryPage from './pages/GlossaryPage';
-import SkillsPage from './pages/SkillsPage';
-import PluginsPage from './pages/PluginsPage';
-import ProjectsPage from './pages/ProjectsPage';
-import ScheduledTasksPage from './pages/ScheduledTasksPage';
-import PersonaLayersPage from './pages/PersonaLayersPage';
-import MemoryGovernancePage from './pages/MemoryGovernancePage';
-import TestcaseWorkspacesPage from './pages/TestcaseWorkspacesPage';
+
+const ChatPage = lazy(() => import('./pages/ChatPage'));
+const SystemSettingsPage = lazy(() => import('./pages/SystemSettingsPage'));
+const UserWhitelistPage = lazy(() => import('./pages/UserWhitelistPage'));
+const LlmPersonaPage = lazy(() => import('./pages/LlmPersonaPage'));
+const PersonaLayersPage = lazy(() => import('./pages/PersonaLayersPage'));
+const McpConfigPage = lazy(() => import('./pages/McpConfigPage'));
+const GroupsPage = lazy(() => import('./pages/GroupsPage'));
+const GroupWorkspacePage = lazy(() => import('./pages/GroupWorkspacePage'));
+const MemoryGovernancePage = lazy(() => import('./pages/MemoryGovernancePage'));
+const TracesPage = lazy(() => import('./pages/TracesPage'));
+const GlossaryPage = lazy(() => import('./pages/GlossaryPage'));
+const SkillsPage = lazy(() => import('./pages/SkillsPage'));
+const PluginsPage = lazy(() => import('./pages/PluginsPage'));
+const ProjectsPage = lazy(() => import('./pages/ProjectsPage'));
+const TestcaseWorkspacesPage = lazy(() => import('./pages/TestcaseWorkspacesPage'));
+const ScheduledTasksPage = lazy(() => import('./pages/ScheduledTasksPage'));
+const DataGovernancePage = lazy(() => import('./pages/DataGovernancePage'));
 
 const { Header, Sider, Content } = Layout;
 
@@ -94,13 +105,68 @@ const PAGE_TITLES: Record<string, string> = {
   governance: '数据治理与脱敏',
 };
 
+const VALID_ROUTE_KEYS = new Set(Object.keys(PAGE_TITLES));
+
+export function resolveRouteKey(pathname: string): string {
+  const normalized = pathname.replace(/^\/+|\/+$/g, '').toLowerCase();
+  if (!normalized) return 'dashboard';
+  const segment = normalized.split('/')[0] ?? '';
+  return VALID_ROUTE_KEYS.has(segment) ? segment : 'dashboard';
+}
+
+export function routePathForKey(key: string): string {
+  if (!VALID_ROUTE_KEYS.has(key) || key === 'dashboard') return '/';
+  return `/${key}`;
+}
+
+function roleTagMeta(role: AdminRole | null): { color: string; label: string } {
+  switch (role) {
+    case 'admin':
+      return { color: 'green', label: '管理员会话' };
+    case 'group_admin':
+      return { color: 'cyan', label: '群管理员会话' };
+    case 'editor':
+      return { color: 'geekblue', label: '编辑员会话' };
+    case 'viewer':
+      return { color: 'blue', label: '只读会话' };
+    default:
+      return { color: 'green', label: '管理员会话' };
+  }
+}
+
 export default function App() {
-  const [active, setActive] = useState('dashboard');
+  const [active, setActive] = useState<string>(() =>
+    typeof window !== 'undefined'
+      ? resolveRouteKey(window.location.pathname)
+      : 'dashboard',
+  );
   const [session, setSession] = useState<AdminSessionStatus | null>(null);
   const [sessionEpoch, setSessionEpoch] = useState(0);
   const [tokenModalOpen, setTokenModalOpen] = useState(false);
   const [tokenDraft, setTokenDraft] = useState('');
   const [loggingIn, setLoggingIn] = useState(false);
+
+  const navigate = useCallback((nextKey: string) => {
+    const resolved = VALID_ROUTE_KEYS.has(nextKey) ? nextKey : 'dashboard';
+    setActive(resolved);
+    if (typeof window !== 'undefined') {
+      const targetPath = routePathForKey(resolved);
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState(null, '', targetPath);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onPopState = () => {
+      setActive(resolveRouteKey(window.location.pathname));
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+    };
+  }, []);
 
   useEffect(() => {
     let activeFlag = true;
@@ -146,11 +212,8 @@ export default function App() {
       setTokenDraft('');
       setTokenModalOpen(false);
       setSessionEpoch((n) => n + 1);
-      message.success(
-        next.role === 'viewer'
-          ? '已通过 HttpOnly 会话登录（只读模式）'
-          : '已通过 HttpOnly 会话登录（管理员）',
-      );
+      const roleMeta = roleTagMeta(next.role);
+      message.success(`已通过 HttpOnly 会话登录（${roleMeta.label}）`);
     } catch (err) {
       message.error(err instanceof Error ? err.message : String(err));
     } finally {
@@ -162,11 +225,41 @@ export default function App() {
     try {
       await api.logoutSession();
       setSession((prev) =>
-        prev ? { ...prev, authenticated: false, role: null } : null,
+        prev
+          ? {
+              ...prev,
+              authenticated: false,
+              role: null,
+              staffId: undefined,
+              nick: undefined,
+            }
+          : null,
       );
       setTokenModalOpen(true);
       setSessionEpoch((n) => n + 1);
       message.success('已退出管理会话');
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleLogoutAll = async () => {
+    try {
+      await api.logoutAllSessions();
+      setSession((prev) =>
+        prev
+          ? {
+              ...prev,
+              authenticated: false,
+              role: null,
+              staffId: undefined,
+              nick: undefined,
+            }
+          : null,
+      );
+      setTokenModalOpen(true);
+      setSessionEpoch((n) => n + 1);
+      message.success('已吊销全部设备上的登录会话');
     } catch (err) {
       message.error(err instanceof Error ? err.message : String(err));
     }
@@ -178,9 +271,54 @@ export default function App() {
       ? { color: 'gold', text: '开发开放模式' }
       : !session.authenticated
         ? { color: 'red', text: '未登录' }
-        : session.role === 'viewer'
-          ? { color: 'blue', text: '只读会话' }
-          : { color: 'green', text: '管理员会话' };
+        : {
+            color: roleTagMeta(session.role).color,
+            text: roleTagMeta(session.role).label,
+          };
+
+  const ssoHref = session?.ssoLoginUrl ?? ssoLoginUrl();
+  const actorLabel = session?.nick || session?.staffId;
+
+  const renderLazyPage = () => {
+    switch (active) {
+      case 'chat':
+        return <ChatPage />;
+      case 'dingtalk':
+        return <SystemSettingsPage />;
+      case 'whitelist':
+        return <UserWhitelistPage />;
+      case 'llm':
+        return <LlmPersonaPage />;
+      case 'personas':
+        return <PersonaLayersPage />;
+      case 'mcp':
+        return <McpConfigPage />;
+      case 'groups':
+        return <GroupsPage />;
+      case 'workspace':
+        return <GroupWorkspacePage />;
+      case 'memories':
+        return <MemoryGovernancePage />;
+      case 'traces':
+        return <TracesPage />;
+      case 'glossary':
+        return <GlossaryPage />;
+      case 'skills':
+        return <SkillsPage />;
+      case 'plugins':
+        return <PluginsPage />;
+      case 'projects':
+        return <ProjectsPage />;
+      case 'testcases':
+        return <TestcaseWorkspacesPage />;
+      case 'schedules':
+        return <ScheduledTasksPage />;
+      case 'governance':
+        return <DataGovernancePage />;
+      default:
+        return <DashboardPage />;
+    }
+  };
 
   return (
     <Layout style={{ minHeight: '100vh' }}>
@@ -193,7 +331,7 @@ export default function App() {
           mode="inline"
           selectedKeys={[active]}
           items={MENU}
-          onClick={(info) => setActive(info.key)}
+          onClick={(info) => navigate(info.key)}
           style={{ background: 'transparent' }}
         />
       </Sider>
@@ -212,36 +350,48 @@ export default function App() {
             {PAGE_TITLES[active]}
           </Typography.Title>
           <Space>
+            {actorLabel && <Tag color="default">{actorLabel}</Tag>}
             <Tag color={statusTag.color}>{statusTag.text}</Tag>
+            {session?.ssoEnabled && !session.authenticated && (
+              <Button size="small" type="primary" href={ssoHref}>
+                钉钉扫码登录
+              </Button>
+            )}
             <Button size="small" onClick={() => setTokenModalOpen(true)}>
               {session?.authenticated ? '切换凭证' : '登录凭证'}
             </Button>
             {session?.authRequired && session.authenticated && (
-              <Button size="small" onClick={() => void handleLogout()}>
-                退出
-              </Button>
+              <>
+                <Button size="small" onClick={() => void handleLogout()}>
+                  退出
+                </Button>
+                <Button
+                  size="small"
+                  danger
+                  onClick={() => void handleLogoutAll()}
+                >
+                  全部登出
+                </Button>
+              </>
             )}
           </Space>
         </Header>
         <Content key={sessionEpoch} style={{ padding: 24 }}>
-          {active === 'dashboard' && <DashboardPage />}
-          {active === 'chat' && <ChatPage />}
-          {active === 'dingtalk' && <SystemSettingsPage />}
-          {active === 'whitelist' && <UserWhitelistPage />}
-          {active === 'llm' && <LlmPersonaPage />}
-          {active === 'personas' && <PersonaLayersPage />}
-          {active === 'mcp' && <McpConfigPage />}
-          {active === 'groups' && <GroupsPage />}
-          {active === 'workspace' && <GroupWorkspacePage />}
-          {active === 'memories' && <MemoryGovernancePage />}
-          {active === 'traces' && <TracesPage />}
-          {active === 'glossary' && <GlossaryPage />}
-          {active === 'skills' && <SkillsPage />}
-          {active === 'plugins' && <PluginsPage />}
-          {active === 'projects' && <ProjectsPage />}
-          {active === 'testcases' && <TestcaseWorkspacesPage />}
-          {active === 'schedules' && <ScheduledTasksPage />}
-          {active === 'governance' && <DataGovernancePage />}
+          <ConsoleErrorBoundary onReset={() => navigate('dashboard')}>
+            {active === 'dashboard' ? (
+              <DashboardPage />
+            ) : (
+              <Suspense
+                fallback={
+                  <div style={{ padding: 48, textAlign: 'center' }}>
+                    <Spin size="large" />
+                  </div>
+                }
+              >
+                {renderLazyPage()}
+              </Suspense>
+            )}
+          </ConsoleErrorBoundary>
         </Content>
       </Layout>
 
@@ -267,6 +417,14 @@ export default function App() {
           onChange={(event) => setTokenDraft(event.target.value)}
           onPressEnter={() => void submitLogin()}
         />
+        {session?.ssoEnabled && (
+          <>
+            <Divider plain>或使用企业账号登录</Divider>
+            <Button block href={ssoHref}>
+              使用钉钉扫码登录（SSO）
+            </Button>
+          </>
+        )}
       </Modal>
     </Layout>
   );

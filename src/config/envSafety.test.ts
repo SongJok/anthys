@@ -52,12 +52,20 @@ describe('.env 安全约束', () => {
     expect(git(['ls-files', '--cached', '.env']).trim()).toBe('');
     const tracked = git(['ls-files', '-z']).split('\0').filter(Boolean);
     expect(tracked.filter(isEnvSecretFile)).toEqual([]);
-    for (const filePath of ['.env', '.env.local', 'deploy/.env.production']) {
+    for (const filePath of ['.env', '.env.local', 'deploy/.env.production', '.secrets/prod.key']) {
       expect(
         () => git(['check-ignore', '-q', '--', filePath]),
         `${filePath} 应被忽略`,
       ).not.toThrow();
     }
+    expect(
+      tracked.some(
+        (file) =>
+          file.startsWith('projects/company/') ||
+          file.startsWith('.agents/skills/anthys-ecs-ops/') ||
+          file.startsWith('.secrets/'),
+      ),
+    ).toBe(false);
     for (const filePath of ['.env.example', 'deploy/.env.production.example']) {
       expect(
         () => git(['check-ignore', '-q', '--', filePath]),

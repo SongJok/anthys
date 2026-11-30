@@ -105,6 +105,8 @@ export interface ToolRegistryOptions {
     policies: () => McpToolAccessPolicy[];
     isAdmin: (staffId: string) => boolean;
   };
+  /** 额外扩展工具提供方（如原生 DingTalk OpenAPI、企业知识检索等） */
+  extraProviders?: IToolProvider[];
 }
 
 function envFlag(
@@ -431,6 +433,11 @@ export class ToolRegistry {
     }
     if (options.testcaseWorkspaceProvider) {
       providers.push(options.testcaseWorkspaceProvider);
+    }
+    if (options.extraProviders) {
+      for (const extra of options.extraProviders) {
+        providers.push(extra);
+      }
     }
 
     return new ToolRegistry(

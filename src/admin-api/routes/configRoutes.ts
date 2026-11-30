@@ -249,7 +249,8 @@ export async function recordWebAudit(
 
 export interface AdminRequestSecurityContext {
   trustActorHeader: boolean;
-  role: 'admin' | 'viewer';
+  role: 'admin' | 'group_admin' | 'editor' | 'viewer';
+  staffId?: string;
 }
 
 const REQUEST_SECURITY_CONTEXT = new WeakMap<
@@ -274,6 +275,7 @@ export function webActor(c: {
     : undefined;
   // 缺少安全上下文时 fail-closed：不采信任何请求头，防止绕过 Admin 中间件伪造操作人
   if (!sec) return 'web-console';
+  if (sec.staffId) return sec.staffId;
   if (!sec.trustActorHeader) {
     return sec.role === 'viewer' ? 'web-viewer' : 'web-console';
   }

@@ -1,0 +1,19 @@
+name: 功能建议
+description: 提出新能力、适配器、技能或控制台优化建议
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 使用场景与痛点
+      description: 描述贵司或团队希望解决什么具体问题。
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: 期望方案
+      description: 你希望 Anthys 如何提供该能力（如环境变量、API、卡片交互或控制台页面）。
+    validations:
+      required: true

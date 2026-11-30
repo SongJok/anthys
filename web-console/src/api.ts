@@ -99,14 +99,25 @@ import type {
 const TOKEN_KEY = 'dingtalk-agent-admin-token';
 const BASE = '/api/v1/admin';
 const SESSION_URL = '/api/v1/auth/session';
+const LOGOUT_ALL_URL = '/api/v1/auth/logout-all';
+const SSO_LOGIN_URL = '/api/v1/auth/dingtalk/login';
 
-export type AdminRole = 'admin' | 'viewer';
+export type AdminRole = 'admin' | 'group_admin' | 'editor' | 'viewer';
 
 export interface AdminSessionStatus {
   authRequired: boolean;
   authenticated: boolean;
   role: AdminRole | null;
   expiresAt?: string;
+  staffId?: string;
+  nick?: string;
+  ssoEnabled?: boolean;
+  ssoLoginUrl?: string;
+}
+
+export function ssoLoginUrl(redirectTo?: string): string {
+  if (!redirectTo) return SSO_LOGIN_URL;
+  return `${SSO_LOGIN_URL}?redirect=${encodeURIComponent(redirectTo)}`;
 }
 
 export function getToken(): string {
@@ -187,6 +198,16 @@ export const api = {
     const response = await fetch(SESSION_URL, {
       method: 'DELETE',
       credentials: 'same-origin',
+    });
+    await parsePayload<{ ok: boolean }>(response);
+    setToken('');
+  },
+  logoutAllSessions: async (): Promise<void> => {
+    const token = getToken();
+    const response = await fetch(LOGOUT_ALL_URL, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: token ? { authorization: `Bearer ${token}` } : undefined,
     });
     await parsePayload<{ ok: boolean }>(response);
     setToken('');

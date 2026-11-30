@@ -43,6 +43,11 @@ import type {
 import type { DynamicLoopPolicy, LLMAndPersonaConfig } from '../types/core.js';
 import type { EnterpriseMcpServerConfig } from '../types/mcp-and-sandbox.js';
 import type { ExtensionsConfig } from '../types/skills-plugins-projects.js';
+import {
+  SecretCipher,
+  decryptConfigSections,
+  encryptConfigSection,
+} from '../config/secretCrypto.js';
 
 export type { ExtensionsConfig } from '../types/skills-plugins-projects.js';
 
@@ -150,7 +155,14 @@ export interface AdminAuditStore {
 }
 
 export class DrizzleConfigStore implements ConfigStore {
-  constructor(private readonly db: Database) {}
+  private readonly cipher: SecretCipher;
+
+  constructor(
+    private readonly db: Database,
+    cipher: SecretCipher = new SecretCipher(),
+  ) {
+    this.cipher = cipher;
+  }
 
   public async loadAll(): Promise<ConfigSections> {
     const rows = await this.db.select().from(sysConfigs);
@@ -160,19 +172,20 @@ export class DrizzleConfigStore implements ConfigStore {
         (result as Record<string, unknown>)[row.key] = row.value;
       }
     }
-    return result;
+    return decryptConfigSections(result, this.cipher);
   }
 
   public async save<K extends ConfigSectionKey>(
     key: K,
     value: ConfigSectionMap[K],
   ): Promise<void> {
+    const stored = encryptConfigSection(key, value, this.cipher);
     await this.db
       .insert(sysConfigs)
-      .values({ key, value })
+      .values({ key, value: stored })
       .onConflictDoUpdate({
         target: sysConfigs.key,
-        set: { value, updatedAt: new Date() },
+        set: { value: stored, updatedAt: new Date() },
       });
   }
 }

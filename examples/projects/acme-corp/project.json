@@ -1,0 +1,10 @@
+{
+  "id": "acme-corp",
+  "name": "示例企业业务手册",
+  "aliases": ["公司业务", "业务手册", "示例企业", "acme"],
+  "description": "脱敏的企业业务手册示例：产品线、协作流程、值班分工与知识库地图（可复制至 projects/ 或通过控制台导入并替换为贵司真实口径）",
+  "source": { "type": "manual" },
+  "default": false,
+  "visibility": "team",
+  "sensitivity": "team"
+}

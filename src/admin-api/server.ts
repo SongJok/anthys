@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
+import { ScheduledTaskInputSchema } from '@anthys/contracts';
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
 import type { DynamicConfigCenter } from '../config/DynamicConfigCenter.js';
@@ -76,6 +77,12 @@ import {
 import type { MetricsRegistry } from './metrics.js';
 import { LoginAttemptLimiter } from './loginRateLimit.js';
 import type { SharedStateStore } from '../cluster/SharedStateStore.js';
+import {
+  createDingTalkSsoRoutes,
+  resolveDingTalkSsoConfig,
+  type AdminRbacRole,
+  type DingTalkSsoConfig,
+} from './sso.js';
 
 export interface AdminApiLogger {
   info(obj: Record<string, unknown>, msg: string): void;
@@ -117,6 +124,12 @@ export interface AdminApiOptions {
   allowInsecure?: boolean;
   /** 是否采信客户端传入的 X-Admin-Staff-Id（仅受信反向代理场景可设为 true，默认 false） */
   trustActorHeader?: boolean;
+  /** 是否采信 X-Forwarded-For / X-Real-IP 计算客户端 IP（仅受信反向代理场景设 true，默认读 ADMIN_TRUST_PROXY=true） */
+  trustProxy?: boolean;
+  /** 额外允许的跨源 Origin 列表（默认读 ADMIN_ALLOWED_ORIGINS 逗号分隔） */
+  allowedOrigins?: string[];
+  /** 钉钉 OAuth2 扫码登录配置（默认读取 DINGTALK_SSO_* 环境变量） */
+  sso?: Partial<DingTalkSsoConfig> & { fetchImpl?: typeof fetch };
   /** HttpOnly 登录 Cookie 会话有效期（毫秒），默认 24 小时 */
   sessionTtlMs?: number;
   /** 登录失败按 IP 限流：窗口内最大失败次数与窗口时长（毫秒） */
@@ -140,6 +153,11 @@ export interface AdminApiOptions {
   };
   usage?: {
     summary(days?: number): Promise<UsageSummary>;
+    departmentSummary?(days?: number): Promise<unknown[]>;
+  };
+  /** 多机器人实例摘要查询端口 */
+  bots?: {
+    list(): unknown[];
   };
   scheduledTasks?: {
     list(): Promise<ScheduledTask[]>;
@@ -193,8 +211,27 @@ export interface AdminServerOptions extends AdminApiOptions {
 
 const ADMIN_SESSION_COOKIE = 'anthys_admin_session';
 const DEFAULT_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+const REVOKED_STATE_KEY = 'admin_session_revoked_before_ms';
 
-type AdminRole = 'admin' | 'viewer';
+type AdminRole = AdminRbacRole;
+
+interface AuthenticatedPrincipal {
+  role: AdminRole;
+  via: 'open' | 'bearer' | 'cookie';
+  staffId?: string;
+  nick?: string;
+  allowedGroups?: string[];
+  issuedAtMs?: number;
+}
+
+interface RichSessionPayload {
+  role: AdminRole;
+  iat: number;
+  exp: number;
+  staffId?: string;
+  nick?: string;
+  allowedGroups?: string[];
+}
 
 function safeEqual(input: string, expected: string): boolean {
   const left = Buffer.from(input);
@@ -228,11 +265,41 @@ function extractCookieValue(
 }
 
 function signSessionCookie(
-  role: AdminRole,
-  expiresAtMs: number,
+  input: {
+    role: AdminRole;
+    expiresAtMs: number;
+    issuedAtMs?: number;
+    staffId?: string;
+    nick?: string;
+    allowedGroups?: string[];
+  },
   key: Buffer,
 ): string {
-  const payload = `${role}.${expiresAtMs}`;
+  if (
+    input.staffId ||
+    input.nick ||
+    input.allowedGroups?.length ||
+    input.role === 'group_admin' ||
+    input.role === 'editor'
+  ) {
+    const bodyObj: RichSessionPayload = {
+      role: input.role,
+      iat: input.issuedAtMs ?? 0,
+      exp: input.expiresAtMs,
+      ...(input.staffId ? { staffId: input.staffId } : {}),
+      ...(input.nick ? { nick: input.nick } : {}),
+      ...(input.allowedGroups?.length ? { allowedGroups: input.allowedGroups } : {}),
+    };
+    const encoded = Buffer.from(JSON.stringify(bodyObj), 'utf8').toString('base64url');
+    const payload = `v2.${encoded}`;
+    const sig = createHmac('sha256', key).update(payload).digest('hex');
+    return `${payload}.${sig}`;
+  }
+  const iat = input.issuedAtMs;
+  const payload =
+    iat !== undefined
+      ? `${input.role}.${input.expiresAtMs}.${iat}`
+      : `${input.role}.${input.expiresAtMs}`;
   const sig = createHmac('sha256', key).update(payload).digest('hex');
   return `${payload}.${sig}`;
 }
@@ -241,23 +308,67 @@ function verifySessionCookie(
   value: string | undefined,
   key: Buffer,
   nowMs: number,
-  allowAdmin: boolean,
-): AdminRole | null {
+  allowElevated: boolean,
+  revokedBeforeMs = 0,
+): Omit<AuthenticatedPrincipal, 'via'> | null {
   if (!value) return null;
+  if (value.startsWith('v2.')) {
+    const parts = value.split('.');
+    if (parts.length !== 3) return null;
+    const [, encoded, sig] = parts;
+    if (!encoded || !sig) return null;
+    const expectedSig = createHmac('sha256', key)
+      .update(`v2.${encoded}`)
+      .digest('hex');
+    if (!safeEqual(sig, expectedSig)) return null;
+    try {
+      const parsed = JSON.parse(
+        Buffer.from(encoded, 'base64url').toString('utf8'),
+      ) as RichSessionPayload;
+      if (
+        parsed.role !== 'admin' &&
+        parsed.role !== 'group_admin' &&
+        parsed.role !== 'editor' &&
+        parsed.role !== 'viewer'
+      ) {
+        return null;
+      }
+      if (parsed.role !== 'viewer' && !allowElevated) return null;
+      if (!Number.isFinite(parsed.exp) || nowMs >= parsed.exp) return null;
+      const iat = Number.isFinite(parsed.iat) ? parsed.iat : 0;
+      if (revokedBeforeMs > 0 && iat <= revokedBeforeMs) return null;
+      return {
+        role: parsed.role,
+        issuedAtMs: iat,
+        ...(parsed.staffId ? { staffId: parsed.staffId } : {}),
+        ...(parsed.nick ? { nick: parsed.nick } : {}),
+        ...(parsed.allowedGroups ? { allowedGroups: parsed.allowedGroups } : {}),
+      };
+    } catch {
+      return null;
+    }
+  }
   const parts = value.split('.');
-  if (parts.length !== 3) return null;
-  const [role, expiresRaw, sig] = parts;
+  if (parts.length !== 3 && parts.length !== 4) return null;
+  const role = parts[0];
+  const expiresRaw = parts[1];
+  const iatRaw = parts.length === 4 ? parts[2] : undefined;
+  const sig = parts[parts.length - 1];
   if (role !== 'admin' && role !== 'viewer') return null;
   // 未配置 ADMIN_API_TOKEN 时签名密钥仅由 viewerToken 推导，
   // 若仍接受 admin 角色，viewer 可离线伪造全权会话
-  if (role === 'admin' && !allowAdmin) return null;
+  if (role === 'admin' && !allowElevated) return null;
   if (!expiresRaw || !sig) return null;
   const expiresAtMs = Number(expiresRaw);
   if (!Number.isFinite(expiresAtMs) || nowMs >= expiresAtMs) return null;
+  const iat = iatRaw ? Number(iatRaw) : 0;
+  if (iatRaw !== undefined && !Number.isFinite(iat)) return null;
+  if (revokedBeforeMs > 0 && iat <= revokedBeforeMs) return null;
+  const signedBody = iatRaw !== undefined ? `${role}.${expiresRaw}.${iatRaw}` : `${role}.${expiresRaw}`;
   const expectedSig = createHmac('sha256', key)
-    .update(`${role}.${expiresRaw}`)
+    .update(signedBody)
     .digest('hex');
-  return safeEqual(sig, expectedSig) ? role : null;
+  return safeEqual(sig, expectedSig) ? { role, issuedAtMs: iat } : null;
 }
 
 function buildSessionCookieHeader(
@@ -286,19 +397,101 @@ function isHttpsRequest(
   );
 }
 
-function clientIp(c: {
-  req: { header: (name: string) => string | undefined };
-  env?: unknown;
-}): string {
-  const forwarded = c.req.header('x-forwarded-for');
-  const firstHop = forwarded?.split(',')[0]?.trim();
-  if (firstHop) return firstHop;
-  const realIp = c.req.header('x-real-ip')?.trim();
-  if (realIp) return realIp;
+function clientIp(
+  c: {
+    req: { header: (name: string) => string | undefined };
+    env?: unknown;
+  },
+  trustProxy: boolean,
+): string {
+  if (trustProxy) {
+    const forwarded = c.req.header('x-forwarded-for');
+    const firstHop = forwarded?.split(',')[0]?.trim();
+    if (firstHop) return firstHop;
+    const realIp = c.req.header('x-real-ip')?.trim();
+    if (realIp) return realIp;
+  }
   const env = c.env as
     | { incoming?: { socket?: { remoteAddress?: string } } }
     | undefined;
-  return env?.incoming?.socket?.remoteAddress ?? 'unknown';
+  return env?.incoming?.socket?.remoteAddress ?? 'direct';
+}
+
+function isCsrfSafe(
+  c: {
+    req: {
+      method: string;
+      url: string;
+      header: (name: string) => string | undefined;
+    };
+  },
+  via: AuthenticatedPrincipal['via'],
+  allowedOrigins: ReadonlySet<string>,
+): boolean {
+  if (via !== 'cookie' || isReadOnlyMethod(c.req.method)) return true;
+  const originHeader = c.req.header('origin')?.trim();
+  if (originHeader) {
+    let originNorm: string;
+    try {
+      originNorm = new URL(originHeader).origin;
+    } catch {
+      return false;
+    }
+    if (allowedOrigins.has(originNorm)) return true;
+    try {
+      const reqOrigin = new URL(c.req.url).origin;
+      if (originNorm === reqOrigin) return true;
+    } catch {
+      // ignore invalid req.url
+    }
+    const host = c.req.header('host')?.trim();
+    if (host) {
+      if (originNorm === `https://${host}` || originNorm === `http://${host}`) {
+        return true;
+      }
+    }
+    return false;
+  }
+  const secFetchSite = c.req.header('sec-fetch-site')?.trim().toLowerCase();
+  if (secFetchSite === 'cross-site') return false;
+  return true;
+}
+
+const EDITOR_ALLOWED_PREFIXES = [
+  '/glossary',
+  '/skills',
+  '/plugins',
+  '/projects',
+  '/testcases',
+  '/memories',
+  '/personas',
+  '/identities',
+  '/chat',
+];
+
+function isRbacAllowed(
+  principal: AuthenticatedPrincipal,
+  method: string,
+  adminSubPath: string,
+): boolean {
+  if (principal.role === 'admin') return true;
+  if (isReadOnlyMethod(method)) return true;
+  if (principal.role === 'viewer') return false;
+  if (principal.role === 'editor') {
+    return EDITOR_ALLOWED_PREFIXES.some((prefix) =>
+      adminSubPath.startsWith(prefix),
+    );
+  }
+  if (principal.role === 'group_admin') {
+    if (adminSubPath.startsWith('/chat')) return true;
+    const match = adminSubPath.match(/^\/(?:groups|policies)\/([^/]+)/u);
+    if (match?.[1] && principal.allowedGroups) {
+      const cid = decodeURIComponent(match[1]);
+      return principal.allowedGroups.includes(cid);
+    }
+    return false;
+  }
+  return false;
 }
 
 /** 组装管理后台 Hono 应用（REST API + SPA 静态托管） */
@@ -312,7 +505,13 @@ export function createAdminApp(options: AdminApiOptions): Hono {
     process.env.ADMIN_VIEWER_TOKEN ??
     ''
   ).trim();
-  const authEnabled = Boolean(token || viewerToken);
+  const ssoConfig = {
+    ...resolveDingTalkSsoConfig(),
+    ...(options.sso ?? {}),
+  };
+  const ssoReady =
+    ssoConfig.enabled && Boolean(ssoConfig.clientId && ssoConfig.clientSecret);
+  const authEnabled = Boolean(token || viewerToken || ssoReady);
   const nodeEnv = options.nodeEnv ?? process.env.NODE_ENV ?? '';
   const allowInsecure =
     options.allowInsecure ?? process.env.ADMIN_ALLOW_INSECURE === 'true';
@@ -323,10 +522,48 @@ export function createAdminApp(options: AdminApiOptions): Hono {
   }
   const trustActorHeader =
     options.trustActorHeader ?? process.env.ADMIN_TRUST_ACTOR_HEADER === 'true';
+  const trustProxy =
+    options.trustProxy ?? process.env.ADMIN_TRUST_PROXY === 'true';
+  const allowedOrigins = new Set(
+    (
+      options.allowedOrigins ??
+      (process.env.ADMIN_ALLOWED_ORIGINS ?? '')
+        .split(',')
+        .map((item) => item.trim())
+        .filter(Boolean)
+    ).map((origin) => {
+      try {
+        return new URL(origin).origin;
+      } catch {
+        return origin;
+      }
+    }),
+  );
   const sessionTtlMs = options.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS;
+  const ssoSecretPart = ssoReady ? `:${ssoConfig.clientSecret}` : '';
   const sessionKey = createHash('sha256')
-    .update(`anthys-admin-session-v1:${token}:${viewerToken}`)
+    .update(`anthys-admin-session-v1:${token}:${viewerToken}${ssoSecretPart}`)
     .digest();
+  let revokedBeforeMs = 0;
+
+  const currentRevokedBeforeMs = async (): Promise<number> => {
+    if (!options.sharedState) return revokedBeforeMs;
+    try {
+      const stored = await options.sharedState.getJson<{ revokedBeforeMs?: number }>(
+        REVOKED_STATE_KEY,
+      );
+      if (
+        stored &&
+        typeof stored.revokedBeforeMs === 'number' &&
+        Number.isFinite(stored.revokedBeforeMs)
+      ) {
+        revokedBeforeMs = Math.max(revokedBeforeMs, stored.revokedBeforeMs);
+      }
+    } catch {
+      // 共享状态读取失败时回退本地吊销水位
+    }
+    return revokedBeforeMs;
+  };
 
   const resolveTokenRole = (candidate: string): AdminRole | null => {
     const trimmed = candidate.trim();
@@ -336,21 +573,58 @@ export function createAdminApp(options: AdminApiOptions): Hono {
     return null;
   };
 
-  const authenticateRequest = (c: {
+  const authenticateRequest = async (c: {
     req: { header: (name: string) => string | undefined };
-  }): AdminRole | null => {
-    if (!authEnabled) return 'admin';
+  }): Promise<AuthenticatedPrincipal | null> => {
+    if (!authEnabled) return { role: 'admin', via: 'open' };
     const authorization = c.req.header('authorization');
     const bearer = authorization?.startsWith('Bearer ')
       ? authorization.slice(7)
       : '';
     const bearerRole = resolveTokenRole(bearer);
-    if (bearerRole) return bearerRole;
+    if (bearerRole) return { role: bearerRole, via: 'bearer' };
     const cookieVal = extractCookieValue(
       c.req.header('cookie'),
       ADMIN_SESSION_COOKIE,
     );
-    return verifySessionCookie(cookieVal, sessionKey, now(), Boolean(token));
+    const revokedWatermark = await currentRevokedBeforeMs();
+    const verified = verifySessionCookie(
+      cookieVal,
+      sessionKey,
+      now(),
+      Boolean(token) || ssoReady,
+      revokedWatermark,
+    );
+    return verified ? { ...verified, via: 'cookie' } : null;
+  };
+
+  const issueCookieForPrincipal = (
+    c: {
+      req: { header: (name: string) => string | undefined; url: string };
+      header: (name: string, value: string) => void;
+    },
+    input: {
+      role: AdminRole;
+      staffId?: string;
+      nick?: string;
+      allowedGroups?: string[];
+    },
+  ): number => {
+    const issuedAtMs = now();
+    const expiresAtMs = issuedAtMs + sessionTtlMs;
+    const cookieVal = signSessionCookie(
+      { ...input, issuedAtMs, expiresAtMs },
+      sessionKey,
+    );
+    const secure = isHttpsRequest(
+      c.req.header('x-forwarded-proto'),
+      c.req.url,
+    );
+    c.header(
+      'set-cookie',
+      buildSessionCookieHeader(cookieVal, sessionTtlMs / 1000, secure),
+    );
+    return expiresAtMs;
   };
 
   const loginLimiter = new LoginAttemptLimiter({
@@ -377,19 +651,29 @@ export function createAdminApp(options: AdminApiOptions): Hono {
     );
   }
   admin.use('*', async (c, next) => {
-    const role = authenticateRequest(c);
-    if (!role) {
+    const principal = await authenticateRequest(c);
+    if (!principal) {
       throw new HTTPException(401, {
         message: '未授权：ADMIN_API_TOKEN 校验失败',
       });
     }
+    if (!isCsrfSafe(c, principal.via, allowedOrigins)) {
+      throw new HTTPException(403, {
+        message: '拒绝跨源写请求（CSRF Origin 校验未通过）',
+      });
+    }
     bindAdminRequestSecurityContext(c.req.raw, {
       trustActorHeader,
-      role,
+      role: principal.role,
+      ...(principal.staffId ? { staffId: principal.staffId } : {}),
     });
-    if (role === 'viewer' && !isReadOnlyMethod(c.req.method)) {
+    const adminSubPath = c.req.path.replace(/^\/api\/v1\/admin/, '') || '/';
+    if (!isRbacAllowed(principal, c.req.method, adminSubPath)) {
       throw new HTTPException(403, {
-        message: '只读凭证（ADMIN_VIEWER_TOKEN）禁止执行修改操作',
+        message:
+          principal.role === 'viewer'
+            ? '只读凭证（ADMIN_VIEWER_TOKEN）禁止执行修改操作'
+            : `当前角色（${principal.role}）无权执行该修改操作`,
       });
     }
     await next();
@@ -590,6 +874,21 @@ export function createAdminApp(options: AdminApiOptions): Hono {
     return c.json({ ok: true, summary });
   });
 
+  admin.get('/usage/departments', async (c) => {
+    if (!options.usage?.departmentSummary) {
+      return c.json({ ok: true, departments: [] });
+    }
+    const days = Number(c.req.query('days') ?? 1);
+    const departments = await options.usage.departmentSummary(
+      Number.isFinite(days) ? Math.min(90, Math.max(1, days)) : 1,
+    );
+    return c.json({ ok: true, departments });
+  });
+
+  admin.get('/bots', (c) => {
+    return c.json({ ok: true, bots: options.bots?.list() ?? [] });
+  });
+
   admin.get('/scheduled-tasks', async (c) => {
     if (!options.scheduledTasks) return c.json({ ok: true, tasks: [] });
     return c.json({ ok: true, tasks: await options.scheduledTasks.list() });
@@ -606,11 +905,22 @@ export function createAdminApp(options: AdminApiOptions): Hono {
     if (!options.scheduledTasks) {
       return c.json({ ok: false, error: '定时任务未启用' }, 503);
     }
-    const input = (await c.req.json().catch(() => ({}))) as ScheduledTaskInput;
+    const rawBody = await c.req.json().catch(() => ({}));
+    const input = rawBody as ScheduledTaskInput;
     const kind = input.kind ?? 'prompt';
     const needsPrompt = kind === 'prompt' || kind === 'reminder';
     if (!input.conversationId?.trim() || (needsPrompt && !input.prompt?.trim())) {
       return c.json({ ok: false, error: '缺少 conversationId 或 prompt' }, 400);
+    }
+    const contractCheck = ScheduledTaskInputSchema.safeParse({
+      ...input,
+      cron: typeof input.cron === 'string' && input.cron.trim() ? input.cron : '0 9 * * *',
+    });
+    if (!contractCheck.success) {
+      return c.json(
+        { ok: false, error: contractCheck.error.issues[0]?.message ?? '定时任务参数无效' },
+        400,
+      );
     }
     let task: ScheduledTask;
     try {
@@ -736,13 +1046,17 @@ export function createAdminApp(options: AdminApiOptions): Hono {
     }
   });
 
-  app.get('/api/v1/auth/session', (c) => {
-    const role = authenticateRequest(c);
+  app.get('/api/v1/auth/session', async (c) => {
+    const principal = await authenticateRequest(c);
     return c.json({
       ok: true,
       authRequired: authEnabled,
-      authenticated: Boolean(role),
-      role,
+      authenticated: Boolean(principal),
+      role: principal?.role ?? null,
+      ssoEnabled: ssoReady,
+      ...(principal?.staffId ? { staffId: principal.staffId } : {}),
+      ...(principal?.nick ? { nick: principal.nick } : {}),
+      ...(principal?.allowedGroups ? { allowedGroups: principal.allowedGroups } : {}),
     });
   });
 
@@ -753,9 +1067,10 @@ export function createAdminApp(options: AdminApiOptions): Hono {
         authRequired: false,
         authenticated: true,
         role: 'admin' satisfies AdminRole,
+        ssoEnabled: ssoReady,
       });
     }
-    const ip = clientIp(c);
+    const ip = clientIp(c, trustProxy);
     const limit = loginLimiter.check(ip);
     if (!limit.allowed) {
       c.header('retry-after', String(Math.ceil(limit.retryAfterMs / 1000)));
@@ -776,21 +1091,13 @@ export function createAdminApp(options: AdminApiOptions): Hono {
       return c.json({ ok: false, error: '未授权：Token 无效' }, 401);
     }
     loginLimiter.recordSuccess(ip);
-    const expiresAtMs = now() + sessionTtlMs;
-    const cookieVal = signSessionCookie(role, expiresAtMs, sessionKey);
-    const secure = isHttpsRequest(
-      c.req.header('x-forwarded-proto'),
-      c.req.url,
-    );
-    c.header(
-      'set-cookie',
-      buildSessionCookieHeader(cookieVal, sessionTtlMs / 1000, secure),
-    );
+    const expiresAtMs = issueCookieForPrincipal(c, { role });
     return c.json({
       ok: true,
       authRequired: true,
       authenticated: true,
       role,
+      ssoEnabled: ssoReady,
       expiresAt: new Date(expiresAtMs).toISOString(),
     });
   });
@@ -804,8 +1111,49 @@ export function createAdminApp(options: AdminApiOptions): Hono {
     return c.json({ ok: true, authenticated: false, role: null });
   });
 
-  app.get('/metrics', (c) => {
-    if (!authenticateRequest(c)) {
+  app.post('/api/v1/auth/logout-all', async (c) => {
+    const principal = await authenticateRequest(c);
+    if (!principal) {
+      return c.json({ ok: false, error: '未授权' }, 401);
+    }
+    if (!isCsrfSafe(c, principal.via, allowedOrigins)) {
+      return c.json({ ok: false, error: '拒绝跨源写请求' }, 403);
+    }
+    if (principal.role !== 'admin') {
+      return c.json({ ok: false, error: '仅管理员可执行全员会话吊销' }, 403);
+    }
+    revokedBeforeMs = Math.max(revokedBeforeMs, now());
+    if (options.sharedState) {
+      await options.sharedState.setJson(REVOKED_STATE_KEY, { revokedBeforeMs });
+    }
+    const secure = isHttpsRequest(
+      c.req.header('x-forwarded-proto'),
+      c.req.url,
+    );
+    c.header('set-cookie', buildSessionCookieHeader('', 0, secure));
+    return c.json({
+      ok: true,
+      revokedBeforeMs,
+      authenticated: false,
+    });
+  });
+
+  app.route(
+    '/api/v1/auth',
+    createDingTalkSsoRoutes({
+      config: ssoConfig,
+      stateSecret: sessionKey,
+      adminStaffIds: () => options.configCenter.getSystemConfig().dingtalk.adminStaffIds,
+      issueSession: (c, user) => {
+        issueCookieForPrincipal(c, user);
+      },
+      ...(options.sso?.fetchImpl ? { fetchImpl: options.sso.fetchImpl } : {}),
+      now,
+    }),
+  );
+
+  app.get('/metrics', async (c) => {
+    if (!(await authenticateRequest(c))) {
       return c.json({ ok: false, error: '未授权' }, 401);
     }
     if (!options.metrics) {

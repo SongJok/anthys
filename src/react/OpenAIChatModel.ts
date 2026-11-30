@@ -96,6 +96,18 @@ function applyThinking(
   if (dialect === 'zhipu') {
     // GLM-5.3 系列强制思考，thinking.type=disabled 会 400，只能调低推理强度
     body.reasoning_effort = thinking === 'off' ? 'low' : thinking;
+    return;
+  }
+  if (dialect === 'dashscope') {
+    body.enable_thinking = thinking !== 'off';
+    return;
+  }
+  if (dialect === 'volcengine') {
+    body.thinking = { type: thinking === 'off' ? 'disabled' : 'enabled' };
+    return;
+  }
+  if (dialect === 'gemini' && thinking !== 'off') {
+    body.reasoning_effort = thinking === 'max' ? 'high' : thinking;
   }
 }
 

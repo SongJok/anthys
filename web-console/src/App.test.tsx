@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import App from './App';
+import App, { resolveRouteKey, routePathForKey } from './App';
+import { ConsoleErrorBoundary } from './components/ErrorBoundary';
 import TestcaseWorkspacesPage from './pages/TestcaseWorkspacesPage';
 import TracesPage, { renderStep } from './pages/TracesPage';
 
@@ -11,6 +12,29 @@ describe('web-console React components', () => {
     expect(html).toContain('钉钉智能体控制台');
     expect(html).toContain('检查会话中');
     expect(html).toContain('登录凭证');
+  });
+
+  it('resolves URL path routing helpers cleanly', () => {
+    expect(resolveRouteKey('/')).toBe('dashboard');
+    expect(resolveRouteKey('/traces')).toBe('traces');
+    expect(resolveRouteKey('/Traces/detail')).toBe('traces');
+    expect(resolveRouteKey('/unknown-route')).toBe('dashboard');
+    expect(routePathForKey('dashboard')).toBe('/');
+    expect(routePathForKey('traces')).toBe('/traces');
+    expect(routePathForKey('nonexistent')).toBe('/');
+  });
+
+  it('provides ConsoleErrorBoundary fallback state helper', () => {
+    expect(ConsoleErrorBoundary.getDerivedStateFromError(new Error('boom'))).toEqual({
+      hasError: true,
+      message: 'boom',
+    });
+    const html = renderToStaticMarkup(
+      <ConsoleErrorBoundary>
+        <span>normal content</span>
+      </ConsoleErrorBoundary>,
+    );
+    expect(html).toContain('normal content');
   });
 
   it('renders TracesPage shell cleanly', () => {

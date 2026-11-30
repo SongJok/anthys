@@ -63,6 +63,16 @@ import { AdminChatOpsToolProvider } from '../tools/admin/AdminChatOpsToolProvide
 import { ArtifactToolProvider } from '../tools/artifacts/ArtifactToolProvider.js';
 import { DwsAuthManager } from '../tools/dws/DwsAuthManager.js';
 import { DwsCliRunner } from '../tools/dws/DwsCliRunner.js';
+import { NativeDingTalkOpenApiAdapter } from '../tools/dws/NativeDingTalkOpenApiAdapter.js';
+import { NativeDingTalkToolProvider } from '../tools/dws/NativeDingTalkToolProvider.js';
+import { ConfluenceConnector } from '../knowledge/ConfluenceConnector.js';
+import { DingTalkWikiConnector } from '../knowledge/DingTalkWikiConnector.js';
+import {
+  HybridRerankRetriever,
+  parseKnowledgeConnectorsConfig,
+  type KnowledgeConnector,
+} from '../knowledge/KnowledgeConnector.js';
+import { EnterpriseKnowledgeToolProvider } from '../tools/knowledge/EnterpriseKnowledgeToolProvider.js';
 import { DwsIdentityService } from '../tools/dws/DwsIdentityService.js';
 import { formatDwsPermissionNotice } from '../tools/dws/DwsPermissionNotice.js';
 import type { DwsWriteTaskService } from '../tools/dws/DwsWriteTaskService.js';
@@ -546,9 +556,87 @@ export async function setupToolsAndGovernance(
     'tool execution policy resolved',
   );
 
+  const workspaceAdapterMode = (
+    process.env.DINGTALK_WORKSPACE_ADAPTER ?? 'dws'
+  )
+    .trim()
+    .toLowerCase();
+  const extraProviders: IToolProvider[] = [];
+  if (workspaceAdapterMode === 'openapi' || workspaceAdapterMode === 'auto') {
+    extraProviders.push(
+      new NativeDingTalkToolProvider({
+        adapter: new NativeDingTalkOpenApiAdapter({ getAccessToken }),
+      }),
+    );
+    logger.info(
+      { mode: workspaceAdapterMode },
+      'native dingtalk OpenAPI workspace adapter enabled',
+    );
+  }
+
+  try {
+    const connectorConfigs = parseKnowledgeConnectorsConfig(
+      process.env.KNOWLEDGE_CONNECTORS_CONFIG,
+    );
+    const connectors: KnowledgeConnector[] = [];
+    for (const cfg of connectorConfigs) {
+      if (!cfg.enabled) continue;
+      if (cfg.type === 'dingtalk_wiki' && cfg.spaceIds.length > 0) {
+        const operatorId =
+          configCenter.getSystemConfig().dingtalk.adminStaffIds[0] ?? 'system';
+        connectors.push(
+          new DingTalkWikiConnector({
+            connectorId: cfg.id,
+            workspaceIds: cfg.spaceIds,
+            getAccessToken,
+            operatorId,
+          }),
+        );
+      } else if (cfg.type === 'confluence' && cfg.baseUrl && cfg.spaceIds.length > 0) {
+        const authHeader = process.env.CONFLUENCE_AUTH_HEADER?.trim() ?? '';
+        if (authHeader) {
+          connectors.push(
+            new ConfluenceConnector({
+              connectorId: cfg.id,
+              baseUrl: cfg.baseUrl,
+              spaceKeys: cfg.spaceIds,
+              authHeader,
+            }),
+          );
+        }
+      }
+    }
+    if (connectors.length > 0) {
+      extraProviders.push(
+        new EnterpriseKnowledgeToolProvider({
+          retriever: new HybridRerankRetriever({
+            rerankEndpoint: process.env.KNOWLEDGE_RERANK_ENDPOINT?.trim(),
+            rerankApiKey: process.env.KNOWLEDGE_RERANK_API_KEY?.trim(),
+          }),
+          connectors,
+        }),
+      );
+      logger.info(
+        { connectors: connectors.map((c) => c.connectorId) },
+        'enterprise knowledge RAG connectors enabled',
+      );
+    }
+  } catch (error) {
+    logger.warn(
+      { error: errorText(error) },
+      'KNOWLEDGE_CONNECTORS_CONFIG parse failed, skipping knowledge connectors',
+    );
+  }
+
+  const enableDwsCli =
+    workspaceAdapterMode === 'openapi'
+      ? envEnabled(process.env.DWS_CLI_ENABLED, false)
+      : configCenter.getSystemConfig().dingtalk.dwsCliEnabled;
+
   const toolRegistry = await ToolRegistry.create({
     mcpServers: await extensions.mergeMcpServers(),
-    enableDws: configCenter.getSystemConfig().dingtalk.dwsCliEnabled,
+    enableDws: enableDwsCli,
+    ...(extraProviders.length > 0 ? { extraProviders } : {}),
     dwsIdentity: identityService,
     dwsPersonalNotifier: async (staffId, text) => {
       const result = await adminTextSender.send([staffId], text);

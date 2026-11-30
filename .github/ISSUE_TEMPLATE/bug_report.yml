@@ -1,0 +1,28 @@
+name: Bug 报告
+description: 反馈代码缺陷、运行异常或部署问题
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: 感谢反馈！请勿在 Issue 中粘贴真实 API Key、AppSecret 或企业敏感日志。
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述
+      description: 清晰描述发生了什么，以及期望的行为是什么。
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 复现步骤
+      description: 1. 配置...\n2. 执行...\n3. 观察到...
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 运行环境
+      description: Node 版本、PostgreSQL 版本、部署方式（Docker / Systemd）
+      placeholder: "Node 24, PostgreSQL 17 + pgvector, Docker Compose"

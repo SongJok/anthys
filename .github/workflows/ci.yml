@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, optimize_dingtalk]
+    branches: [main, fix, optimize_dingtalk]
   pull_request:
     branches: [main]
 
@@ -23,23 +23,18 @@ jobs:
         with:
           node-version: '24'
           cache: pnpm
-          cache-dependency-path: |
-            pnpm-lock.yaml
-            web-console/pnpm-lock.yaml
+          cache-dependency-path: pnpm-lock.yaml
 
-      - name: Install backend dependencies
+      - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
-
-      - name: Install web-console dependencies
-        run: pnpm -C web-console install --frozen-lockfile
 
       - name: Typecheck
         run: pnpm typecheck
 
-      - name: Lint
-        run: pnpm lint
+      - name: Lint and secret hygiene
+        run: pnpm lint && pnpm lint:biome
 
-      - name: Run backend tests
+      - name: Run backend and contract tests
         run: pnpm test
 
       - name: Run web-console tests
