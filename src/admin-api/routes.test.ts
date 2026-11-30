@@ -2206,4 +2206,105 @@ describe('群激活运行态与全局默认策略接口', () => {
     expect(res.status).toBe(200);
     expect(syncedCount).toBe(1);
   });
+
+  it('GET /bots, GET /usage/departments (JSON/CSV), and /metrics histograms work cleanly', async () => {
+    const { MetricsRegistry } = await import('./metrics.js');
+    const { DepartmentBilling } = await import('../billing/DepartmentBilling.js');
+    const registry = new MetricsRegistry();
+    registry.observe('agent_turn_duration_seconds', 0.42, { proactive: 'false' }, [0.5, 1]);
+
+    const billing = new DepartmentBilling({
+      staffDepartments: { u1: '平台研发部' },
+    });
+
+    const enterpriseApp = createAdminApp({
+      configCenter: ctx.center,
+      traces: ctx.traces,
+      groups: { listGroups: async () => [] },
+      mcp: { status: () => [], applyServers: async () => undefined },
+      metrics: registry,
+      bots: {
+        list: () => [{ id: 'hr-bot', name: 'HR 助手', running: true }],
+      },
+      usage: {
+        summary: async () => ({
+          sinceMs: 0,
+          totalTokens: 1200,
+          totalInputTokens: 800,
+          totalOutputTokens: 400,
+          totalTurns: 2,
+          totalCostMicros: 500_000,
+          pricedTurns: 2,
+          byUser: [
+            {
+              key: 'u1',
+              label: '张三',
+              turns: 2,
+              tokens: 1200,
+              costMicros: 500_000,
+            },
+          ],
+          byConversation: [],
+          byModel: [],
+          byWorker: [],
+          byJobKind: [],
+        }),
+        departmentSummary: async () =>
+          billing.summarize({
+            sinceMs: 0,
+            totalTokens: 1200,
+            totalInputTokens: 800,
+            totalOutputTokens: 400,
+            totalTurns: 2,
+            totalCostMicros: 500_000,
+            pricedTurns: 2,
+            byUser: [
+              {
+                key: 'u1',
+                label: '张三',
+                turns: 2,
+                tokens: 1200,
+                costMicros: 500_000,
+              },
+            ],
+            byConversation: [],
+            byModel: [],
+            byWorker: [],
+            byJobKind: [],
+          }),
+      },
+    });
+
+    const botsRes = await enterpriseApp.request('/api/v1/admin/bots', {
+      headers: headers(),
+    });
+    expect(botsRes.status).toBe(200);
+    expect(await body(botsRes)).toMatchObject({
+      ok: true,
+      bots: [{ id: 'hr-bot', name: 'HR 助手', running: true }],
+    });
+
+    const deptJsonRes = await enterpriseApp.request('/api/v1/admin/usage/departments', {
+      headers: headers(),
+    });
+    expect(deptJsonRes.status).toBe(200);
+    expect(await body(deptJsonRes)).toMatchObject({
+      ok: true,
+      departments: [{ department: '平台研发部', tokens: 1200 }],
+    });
+
+    const deptCsvRes = await enterpriseApp.request(
+      '/api/v1/admin/usage/departments?format=csv',
+      { headers: headers() },
+    );
+    expect(deptCsvRes.status).toBe(200);
+    expect(deptCsvRes.headers.get('content-type')).toContain('text/csv');
+    expect(await deptCsvRes.text()).toContain('"平台研发部",2,1200,0.5000');
+
+    const metricsRes = await enterpriseApp.request('/metrics', {
+      headers: headers(),
+    });
+    expect(metricsRes.status).toBe(200);
+    expect(await metricsRes.text()).toContain('agent_turn_duration_seconds_bucket');
+  });
 });

@@ -1,5 +1,6 @@
 import { DWClient } from 'dingtalk-stream';
 import type { MetricsRegistry } from '../admin-api/metrics.js';
+import type { OtelExporter } from '../observability/OtelExporter.js';
 import {
   formatTraceSenderNick,
   type TraceCollector,
@@ -55,6 +56,7 @@ export interface DingTalkIngressDeps {
   whitelist: WhitelistService;
   runControl: RunControlRegistry;
   metrics: MetricsRegistry;
+  otelExporter?: OtelExporter;
   sharedState?: SharedStateStore;
   clusterEnabled: boolean;
   isLeader: () => boolean;
@@ -114,6 +116,7 @@ export async function setupDingTalkIngress(
     whitelist,
     runControl,
     metrics,
+    otelExporter,
     sharedState,
     clusterEnabled,
     isLeader,
@@ -143,6 +146,7 @@ export async function setupDingTalkIngress(
     whitelist,
     runControl,
     metrics,
+    ...(otelExporter ? { otelExporter } : {}),
     redactionEnabled,
     logger,
     cardLogger,

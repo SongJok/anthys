@@ -1,10 +1,11 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import type { MetricsRegistry } from '../../admin-api/metrics.js';
 import {
-  TraceCollector,
+  type TraceCollector,
   formatTraceSenderNick,
   isNonEmployeeTraceLabel,
 } from '../../admin-api/runtime.js';
+import type { OtelExporter } from '../../observability/OtelExporter.js';
 import type { MessageDeliveryLease } from '../../bystander/MessageDeliveryArbiter.js';
 import type { DynamicConfigCenter } from '../../config/DynamicConfigCenter.js';
 import type { DrizzleReActTraceStore } from '../../db/configSchema.js';
@@ -39,6 +40,7 @@ export interface CardDeliveryDeps {
   whitelist: WhitelistService;
   runControl: RunControlRegistry;
   metrics: MetricsRegistry;
+  otelExporter?: OtelExporter;
   redactionEnabled: boolean;
   logger: HarnessLogger;
   cardLogger: CardLogger;
@@ -113,6 +115,7 @@ export function createCardDeliveryContext(
     whitelist,
     runControl,
     metrics,
+    otelExporter,
     redactionEnabled,
     logger,
     cardLogger,
@@ -288,6 +291,66 @@ export function createCardDeliveryContext(
       await traceStore.append(
         redactionEnabled ? redactTraceRecord(record) : record,
       );
+      if (record.durationMs >= 0) {
+        metrics.observe('agent_turn_duration_seconds', record.durationMs / 1_000, {
+          proactive: String(proactive),
+        });
+      }
+      for (const step of record.steps) {
+        if (step.toolName && typeof step.durationMs === 'number') {
+          metrics.observe('agent_tool_duration_seconds', step.durationMs / 1_000, {
+            tool: step.toolName,
+          });
+        }
+      }
+      if (otelExporter?.isEnabled()) {
+        const endMs = Date.now();
+        const startMs = Math.max(0, endMs - Math.max(0, record.durationMs));
+        const toNano = (ms: number) =>
+          (BigInt(Math.max(0, Math.round(ms))) * 1_000_000n).toString();
+        const traceId = randomBytes(16).toString('hex');
+        const rootSpanId = randomBytes(8).toString('hex');
+        otelExporter.recordSpan({
+          traceId,
+          spanId: rootSpanId,
+          name: 'agent.turn',
+          startTimeUnixNano: toNano(startMs),
+          endTimeUnixNano: toNano(endMs),
+          attributes: {
+            conversationId: record.conversationId,
+            conversationType: record.conversationType,
+            proactive: record.proactive,
+            totalTokens: record.totalTokens,
+            stepCount: record.stepCount,
+            durationMs: record.durationMs,
+          },
+          statusCode: 1,
+        });
+        let cursorMs = startMs;
+        for (const step of record.steps) {
+          if (step.type !== 'tool' && step.type !== 'subagent') continue;
+          const durMs = Math.max(0, step.durationMs ?? 0);
+          const stepStart = cursorMs;
+          const stepEnd = Math.min(endMs, cursorMs + durMs);
+          cursorMs = stepEnd;
+          otelExporter.recordSpan({
+            traceId,
+            spanId: randomBytes(8).toString('hex'),
+            parentSpanId: rootSpanId,
+            name: step.toolName ? `tool.${step.toolName}` : `step.${step.type}`,
+            startTimeUnixNano: toNano(stepStart),
+            endTimeUnixNano: toNano(Math.max(stepStart, stepEnd)),
+            attributes: {
+              stepIndex: step.index,
+              type: step.type,
+              ...(step.toolName ? { toolName: step.toolName } : {}),
+              durationMs: durMs,
+              isError: Boolean(step.isError),
+            },
+            statusCode: step.isError ? 2 : 1,
+          });
+        }
+      }
     } catch (error) {
       logger.warn(
         { messageId: message.messageId, error: errorText(error) },

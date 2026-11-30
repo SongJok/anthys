@@ -100,7 +100,7 @@ export class FallbackChatModel implements ChatModel {
           if (
             chunk.contentDelta ||
             chunk.reasoningDelta ||
-            Boolean(chunk.toolCallDelta) ||
+            chunk.toolCallDelta ||
             chunk.finishReason
           ) {
             emitted = true;

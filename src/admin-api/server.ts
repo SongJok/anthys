@@ -78,6 +78,10 @@ import type { MetricsRegistry } from './metrics.js';
 import { LoginAttemptLimiter } from './loginRateLimit.js';
 import type { SharedStateStore } from '../cluster/SharedStateStore.js';
 import {
+  DepartmentBilling,
+  type DepartmentUsageRow,
+} from '../billing/DepartmentBilling.js';
+import {
   createDingTalkSsoRoutes,
   resolveDingTalkSsoConfig,
   type AdminRbacRole,
@@ -875,13 +879,17 @@ export function createAdminApp(options: AdminApiOptions): Hono {
   });
 
   admin.get('/usage/departments', async (c) => {
-    if (!options.usage?.departmentSummary) {
-      return c.json({ ok: true, departments: [] });
-    }
     const days = Number(c.req.query('days') ?? 1);
-    const departments = await options.usage.departmentSummary(
-      Number.isFinite(days) ? Math.min(90, Math.max(1, days)) : 1,
-    );
+    const departments = options.usage?.departmentSummary
+      ? ((await options.usage.departmentSummary(
+          Number.isFinite(days) ? Math.min(90, Math.max(1, days)) : 1,
+        )) as DepartmentUsageRow[])
+      : [];
+    if (c.req.query('format') === 'csv') {
+      return c.text(DepartmentBilling.toCsv(departments), 200, {
+        'content-type': 'text/csv; charset=utf-8',
+      });
+    }
     return c.json({ ok: true, departments });
   });
 
@@ -1054,6 +1062,7 @@ export function createAdminApp(options: AdminApiOptions): Hono {
       authenticated: Boolean(principal),
       role: principal?.role ?? null,
       ssoEnabled: ssoReady,
+      ...(ssoReady ? { ssoLoginUrl: '/api/v1/auth/dingtalk/login' } : {}),
       ...(principal?.staffId ? { staffId: principal.staffId } : {}),
       ...(principal?.nick ? { nick: principal.nick } : {}),
       ...(principal?.allowedGroups ? { allowedGroups: principal.allowedGroups } : {}),

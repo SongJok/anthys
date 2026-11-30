@@ -287,6 +287,14 @@ async function main(): Promise<void> {
       memory.personaRef,
     );
 
+    const otelExporter = OtelExporter.fromEnv(process.env, {
+      onError: (err) =>
+        logger.warn({ error: err.message }, 'otel span export failed'),
+    });
+    if (otelExporter.isEnabled()) {
+      logger.info({}, 'opentelemetry OTLP trace exporter enabled');
+    }
+
     let schedulersRef: BackgroundSchedulersContext | undefined;
     const ingress = await setupDingTalkIngress({
       db: dbHandle.db,
@@ -298,6 +306,7 @@ async function main(): Promise<void> {
       whitelist,
       runControl,
       metrics,
+      otelExporter,
       ...(sharedState ? { sharedState } : {}),
       clusterEnabled,
       isLeader,
@@ -443,14 +452,6 @@ async function main(): Promise<void> {
       );
     }
 
-    const otelExporter = OtelExporter.fromEnv(process.env, {
-      onError: (err) =>
-        logger.warn({ error: err.message }, 'otel span export failed'),
-    });
-    if (otelExporter.isEnabled()) {
-      logger.info({}, 'opentelemetry OTLP trace exporter enabled');
-    }
-
     const eventBus = new DomainEventBus<AnthysDomainEvents>(logger);
     eventBus.on('bystander:refreshRequested', () =>
       ingress.refreshBystanderListenGroups(),
@@ -563,6 +564,7 @@ async function main(): Promise<void> {
       () => tools.retentionService.stop(),
       () => ingress.stopGateway(),
       () => ingress.stopBystanderListener(),
+      async () => botManager.stopAll(),
       async () => memory.clusterSync?.flush(),
       async () => adminServer?.close(),
       async () => otelExporter.close(),

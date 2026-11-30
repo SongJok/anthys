@@ -197,7 +197,7 @@ export function createTurnExecutor(
         ...(tools.videoAnalyzer ? { video: tools.videoAnalyzer } : {}),
         resolveQuotedMessage: async (quotedMsgId, conversationId) => {
           const fromControl = runControl.messageById(quotedMsgId);
-          if (fromControl && fromControl.text.trim()) {
+          if (fromControl?.text.trim()) {
             return {
               messageId: fromControl.messageId,
               senderStaffId: fromControl.senderStaffId,
@@ -208,7 +208,7 @@ export function createTurnExecutor(
           const fromBuffer = memory.transcriptBuffer
             .recent(conversationId)
             .find((entry) => entry.messageId === quotedMsgId);
-          if (fromBuffer && fromBuffer.text.trim()) {
+          if (fromBuffer?.text.trim()) {
             return {
               messageId: fromBuffer.messageId,
               senderStaffId: fromBuffer.senderStaffId,

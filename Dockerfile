@@ -34,6 +34,7 @@ COPY --from=build --chown=anthys:anthys /app/dist ./dist
 COPY --from=build --chown=anthys:anthys /app/web-console/dist ./web-console/dist
 COPY --from=build --chown=anthys:anthys /app/drizzle ./drizzle
 COPY --from=build --chown=anthys:anthys /app/src/db ./src/db
+COPY --from=build --chown=anthys:anthys /app/src/types ./src/types
 COPY --from=build --chown=anthys:anthys /app/config ./config
 COPY --from=build --chown=anthys:anthys /app/skills ./skills
 COPY --from=build --chown=anthys:anthys /app/plugins ./plugins

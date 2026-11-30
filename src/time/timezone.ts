@@ -47,7 +47,7 @@ function getFormatter(timeZone: string): Intl.DateTimeFormat {
 export function resolveTimezone(
   env: Record<string, string | undefined> = process.env,
 ): string {
-  const candidate = env['DEFAULT_TIMEZONE']?.trim();
+  const candidate = env.DEFAULT_TIMEZONE?.trim();
   if (!candidate) return DEFAULT_TZ;
   try {
     getFormatter(candidate).format(0);
@@ -67,15 +67,15 @@ export function zonedParts(ms: number, timeZone = resolveTimezone()): ZonedParts
   for (const part of parts) {
     if (part.type !== 'literal') map[part.type] = part.value;
   }
-  const rawHour = Number(map['hour'] ?? 0);
+  const rawHour = Number(map.hour ?? 0);
   return {
-    year: Number(map['year'] ?? 1970),
-    month: Number(map['month'] ?? 1),
-    day: Number(map['day'] ?? 1),
+    year: Number(map.year ?? 1970),
+    month: Number(map.month ?? 1),
+    day: Number(map.day ?? 1),
     hour: rawHour === 24 ? 0 : rawHour,
-    minute: Number(map['minute'] ?? 0),
-    second: Number(map['second'] ?? 0),
-    weekday: WEEKDAY_MAP[map['weekday'] ?? 'Sun'] ?? 0,
+    minute: Number(map.minute ?? 0),
+    second: Number(map.second ?? 0),
+    weekday: WEEKDAY_MAP[map.weekday ?? 'Sun'] ?? 0,
   };
 }
 

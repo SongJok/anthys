@@ -61,7 +61,7 @@ export class SecretCipher {
   }
 
   public decrypt(value: string): string {
-    if (!value || !value.startsWith(PREFIX)) return value;
+    if (!value?.startsWith(PREFIX)) return value;
     const rest = value.slice(PREFIX.length);
     const parts = rest.split(':');
     if (parts.length !== 3) {

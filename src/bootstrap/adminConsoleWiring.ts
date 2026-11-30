@@ -14,7 +14,7 @@ import type {
   DrizzleGroupDirectory,
   DrizzleReActTraceStore,
 } from '../db/configSchema.js';
-import { GroupModelRouteService } from '../groups/GroupModelRouteService.js';
+import type { GroupModelRouteService } from '../groups/GroupModelRouteService.js';
 import { DepartmentBilling } from '../billing/DepartmentBilling.js';
 import type { AgentHarness, HarnessLogger } from '../harness/AgentHarness.js';
 import type { TaskService } from '../tasks/TaskService.js';
@@ -178,7 +178,6 @@ export function startConfiguredAdminServer(
     bots,
   } = deps;
 
-  const departmentBilling = new DepartmentBilling();
   const allowedOrigins = (process.env.ADMIN_ALLOWED_ORIGINS ?? '')
     .split(',')
     .map((origin) => origin.trim())
@@ -335,7 +334,17 @@ export function startConfiguredAdminServer(
         const summary = await memory.usageLedger.summarySince(
           Date.now() - days * 24 * 60 * 60 * 1_000,
         );
-        return departmentBilling.summarize(summary);
+        const staffDepartments: Record<string, string> = {};
+        try {
+          const page = await whitelist.list({ page: 1, pageSize: 2000 });
+          for (const entry of page.items) {
+            const dept = entry.deptPath.trim();
+            if (dept) staffDepartments[entry.staffId] = dept;
+          }
+        } catch {
+          // 通讯录或白名单查询异常时回退未分组聚合
+        }
+        return new DepartmentBilling({ staffDepartments }).summarize(summary);
       },
     },
     ...(bots ? { bots } : {}),
