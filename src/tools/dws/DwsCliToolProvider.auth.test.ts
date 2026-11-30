@@ -367,6 +367,9 @@ describe('DwsCliToolProvider 每员工独立身份闸门', () => {
     expect(output.loginUrl).toBeUndefined();
     expect(output.userCode).toBeUndefined();
     expect(output.authorizationSentPrivately).toBe(false);
+    expect(output.instruction).toContain('单聊');
+    expect(output.instruction).toContain('不要编造');
+    expect(output.instruction).toContain('不要向用户暴露内部字段名');
     expect(output.instruction).not.toContain('/dws-login');
     expect(output.instruction).not.toContain('HVSD-BJVT');
   });
@@ -543,6 +546,43 @@ describe('DwsCliToolProvider 每员工独立身份闸门', () => {
     expect(output.loginUrl).toBeUndefined();
     expect(output.instruction).toContain('企业账号');
     expect(notes).toHaveLength(0);
+  });
+
+  it('未解析出员工 staffId 的 DWS 群事件不发起授权也不写库，只提示 @ 我或单聊', async () => {
+    const { identity, calls } = fakeIdentity();
+    const privateNotes: string[] = [];
+    const provider = new DwsCliToolProvider({
+      identity,
+      personalNotifier: (staffId, text) => {
+        privateNotes.push(`${staffId}|${text}`);
+        return true;
+      },
+    });
+    const { ctx, notes } = context({
+      conversationType: '2',
+      senderStaffId: 'open-user-1',
+      senderIdentityUnresolved: true,
+    });
+
+    const output = JSON.parse(await runDocTool(provider, ctx)) as {
+      ok: boolean;
+      authRequired: boolean;
+      unresolvedIdentity: boolean;
+      loginUrl?: string;
+      instruction: string;
+    };
+
+    expect(calls.ensureReadConsent).toHaveLength(0);
+    expect(calls.startLogin).toBe(0);
+    expect(calls.runs).toHaveLength(0);
+    expect(privateNotes).toHaveLength(0);
+    expect(notes).toHaveLength(0);
+    expect(output.ok).toBe(false);
+    expect(output.authRequired).toBe(true);
+    expect(output.unresolvedIdentity).toBe(true);
+    expect(output.loginUrl).toBeUndefined();
+    expect(output.instruction).toContain('单聊');
+    expect(output.instruction).toContain('不要编造');
   });
 
   it('写工具闸门前返回可直接展示的授权说明', async () => {

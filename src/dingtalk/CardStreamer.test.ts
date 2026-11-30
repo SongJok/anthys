@@ -5,7 +5,7 @@ import {
   type CardCreateInput,
   type CardUpdate,
 } from './CardStreamer.js';
-import { isStaffUserId } from './userIds.js';
+import { isStaffUserId, isUnresolvedDwsEventSender, resolvedDwsEventStaffId } from './userIds.js';
 import type { InboundMessage } from '../types/core.js';
 
 function inbound(overrides: Partial<InboundMessage> = {}): InboundMessage {
@@ -146,6 +146,28 @@ describe('CardStreamer', () => {
     expect(isStaffUserId('cidwqXH/LtYy4mKtwMvRE8YAV+nCmLQXVnOMZrzhdKWKIE=')).toBe(false);
     expect(isStaffUserId('$:LWCP_v1:$abc')).toBe(false);
     expect(isStaffUserId('')).toBe(false);
+    expect(
+      resolvedDwsEventStaffId({
+        rawPayload: { source: 'dws_event', senderStaffId: '013526256623740528' },
+      }),
+    ).toBe('013526256623740528');
+    expect(
+      resolvedDwsEventStaffId({
+        rawPayload: { source: 'dws_event', senderStaffId: '$:LWCP_v1:$abc' },
+      }),
+    ).toBeNull();
+    expect(
+      isUnresolvedDwsEventSender({
+        senderStaffId: 'open-user-1',
+        rawPayload: { source: 'dws_event' },
+      }),
+    ).toBe(true);
+    expect(
+      isUnresolvedDwsEventSender({
+        senderStaffId: '013526256623740528',
+        rawPayload: { source: 'dws_event', senderStaffId: '013526256623740528' },
+      }),
+    ).toBe(false);
 
     const fake = fakeApi();
     const groupScheduledStreamer = new CardStreamer({

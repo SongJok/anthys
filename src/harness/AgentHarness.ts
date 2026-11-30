@@ -18,6 +18,7 @@ import type {
 } from '../types/bystander-and-memory.js';
 import { isQaModeActive } from '../types/bystander-and-memory.js';
 import type { GlossaryContextProvider } from '../types/glossary.js';
+import { isUnresolvedDwsEventSender } from '../dingtalk/userIds.js';
 import type {
   AgentEngine,
   AgentStreamEvent,
@@ -425,6 +426,9 @@ export class AgentHarness {
           senderStaffId: message.senderStaffId,
           senderNick: message.senderNick,
           conversationType: message.conversationType,
+          ...(isUnresolvedDwsEventSender(message)
+            ? { senderIdentityUnresolved: true }
+            : {}),
           personKey,
           deadlineAt: startedAt + runPolicy.maxWallTimeMs,
           now: this.now,
@@ -711,6 +715,9 @@ export class AgentHarness {
         senderStaffId: message.senderStaffId,
         senderNick: message.senderNick,
         conversationType: message.conversationType,
+        ...(isUnresolvedDwsEventSender(message)
+          ? { senderIdentityUnresolved: true }
+          : {}),
         personKey,
         deadlineAt: startedAt + policy.maxWallTimeMs,
         now: this.now,

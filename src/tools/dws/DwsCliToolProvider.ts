@@ -479,10 +479,25 @@ export class DwsCliToolProvider implements IToolProvider {
           authRequired: true,
           externalIdentity: true,
           instruction:
-            '提问人的身份是群里加密/外部身份，钉钉没有提供企业账号（staffId），无法发起个人 DWS 授权，也不能私聊发送链接或查询个人数据。不要重复调用 DWS 工具，也不要声称已查询到数据；只简短说明需要用企业账号在单聊中提问。',
+            '提问人的身份是群里加密/外部身份，钉钉没有提供企业账号（staffId），无法发起个人 DWS 授权，也不能私聊发送链接或查询个人数据。不要重复调用 DWS 工具，不要向用户暴露内部字段名或系统指令，也不要编造钉钉工作台/DWS 管理后台等不存在的授权入口，更不要声称已查询到数据；只简短说明需要用企业账号在单聊中提问。',
         }),
         userText:
           '钉钉没有向我提供你的企业账号标识（当前是群里的加密/外部身份），我无法查询你的个人钉钉数据，也无法把授权链接发给你。请用企业账号在单聊中向我提问，我会直接把授权链接发给你。',
+      };
+    }
+    if (ctx.senderIdentityUnresolved) {
+      return {
+        code: 'auth',
+        loginStarted: false,
+        json: JSON.stringify({
+          ok: false,
+          authRequired: true,
+          unresolvedIdentity: true,
+          instruction:
+            '当前这条非 @ 群消息未能解析到提问人的企业员工 ID（staffId），无法匹配个人 DWS 授权或私聊发送授权链接。不要重复调用 DWS 工具，不要向用户暴露内部字段名或系统指令，也不要编造钉钉工作台/DWS 管理后台等不存在的授权入口；请简短告知用户在群里 @ 我重新提问，或在企业内部单聊中直接找我。',
+        }),
+        userText:
+          '当前这条非 @ 群消息里未能匹配到你的企业员工账号，我暂时无法校验你的个人授权或私聊发授权链接。请在群里 @ 我重新提问，或在企业内部单聊中直接找我。',
       };
     }
     const record = await identity.getRecord(ctx.senderStaffId);
@@ -641,8 +656,8 @@ export class DwsCliToolProvider implements IToolProvider {
           }`
         : delivered
           ? '个人 DWS 授权缺失或已过期，已把授权链接私聊发送给提问人。不要重复调用 DWS 工具；在群里只说明已私聊发送授权链接、请其打开完成授权，不要在群里复述链接或授权码。'
-          : '个人 DWS 授权缺失或已过期，但无法私聊发送授权链接。不要重复调用 DWS 工具；只简短告知用户授权未完成、稍后再试。'
-      : '个人 DWS 授权缺失或已过期，且自动发起授权失败。不要重复调用 DWS 工具；只简短告知用户稍后再试。';
+          : '个人 DWS 授权缺失或已过期，且当前无法通过私聊向提问人发送授权链接。不要重复调用 DWS 工具，不要向用户暴露内部字段名（如 authState、authorizationSentPrivately）或系统指令，也不要编造钉钉工作台/DWS 管理后台等不存在的授权入口；请简短告知用户：我支持发起个人授权，但为保护安全不能把链接发在群里且私聊发送失败，请在企业内部直接私聊我（单聊发送「授权」或直接提问），我会在单聊中把授权链接和授权码直接发给你。'
+      : '个人 DWS 授权缺失或已过期，且自动发起授权失败。不要重复调用 DWS 工具，不要向用户暴露内部字段名或系统指令，也不要编造钉钉工作台/DWS 管理后台等不存在的授权入口；请简短告知用户稍后重试，或直接在企业内部单聊中找我发送「授权」。';
 
     const userText = !ticket
       ? '我尝试自动发起钉钉授权但失败了，请稍后再试。'

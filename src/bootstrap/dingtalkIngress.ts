@@ -40,6 +40,11 @@ import {
 import { replyMention } from '../dingtalk/Mentions.js';
 import { StreamGateway, type StreamGatewayLogger } from '../dingtalk/StreamGateway.js';
 import { sendTextFallback } from '../dingtalk/TextFallback.js';
+import {
+  isStaffUserId,
+  isUnresolvedDwsEventSender,
+  resolvedDwsEventStaffId,
+} from '../dingtalk/userIds.js';
 import { CommandRouter, parseCommand } from '../commands/CommandRouter.js';
 import { detectStopIntent } from '../commands/StopIntent.js';
 import { redactTraceRecord } from '../governance/redaction.js';
@@ -441,6 +446,43 @@ export async function setupDingTalkIngress(
   const isDwsEventMessage = (message: InboundMessage): boolean =>
     message.rawPayload.source === 'dws_event';
 
+  /**
+   * DWS 个人事件只有 openDingTalkId；进旁听/激活/命令链路前先反查企业员工 staffId，
+   * 避免后续把 openDingTalkId 当作 staffId 去查 dws_identities 或发私聊授权链接。
+   */
+  const normalizeDwsEventSender = async (
+    message: InboundMessage,
+  ): Promise<InboundMessage> => {
+    if (!isDwsEventMessage(message)) return message;
+    const existing = resolvedDwsEventStaffId(message);
+    if (existing) {
+      return {
+        ...message,
+        senderStaffId: existing,
+        cardDeliverUserId: message.cardDeliverUserId || existing,
+      };
+    }
+    const openId =
+      (typeof message.rawPayload.senderOpenDingTalkId === 'string' &&
+        message.rawPayload.senderOpenDingTalkId.trim()) ||
+      message.senderStaffId.trim();
+    if (!openId) return message;
+    const resolved = await whitelist
+      .resolveStaffId(openId, message.senderNick, 'openId')
+      .catch(() => null);
+    if (!resolved || !isStaffUserId(resolved)) return message;
+    return {
+      ...message,
+      senderStaffId: resolved,
+      cardDeliverUserId: message.cardDeliverUserId || resolved,
+      rawPayload: {
+        ...message.rawPayload,
+        senderStaffId: resolved,
+        senderOpenDingTalkId: openId,
+      },
+    };
+  };
+
   const isScheduledSource = (message: InboundMessage): boolean =>
     [
       'scheduled_task',
@@ -473,11 +515,13 @@ export async function setupDingTalkIngress(
       ) {
         return;
       }
-      const staffId = await whitelist.resolveStaffId(
-        message.senderStaffId,
-        message.senderNick,
-        isDwsEventMessage(message) ? 'openId' : 'staffId',
-      );
+      const staffId =
+        resolvedDwsEventStaffId(message) ??
+        (await whitelist.resolveStaffId(
+          message.senderStaffId,
+          message.senderNick,
+          isDwsEventMessage(message) ? 'openId' : 'staffId',
+        ));
       await memory.activationRegistry.touch(
         message.conversationId,
         {
@@ -779,6 +823,9 @@ export async function setupDingTalkIngress(
       ].join('\n');
     },
     dwsStatus: async (message) => {
+      if (isUnresolvedDwsEventSender(message)) {
+        return '当前非 @ 群消息未能解析到你的企业员工 ID，暂时无法查询个人 DWS 授权状态。请在群里 @ 我或私聊发送「授权状态」。';
+      }
       const status = await tools.identityService.status(message.senderStaffId, {
         force: true,
       });
@@ -1962,6 +2009,7 @@ export async function setupDingTalkIngress(
       await deliveryLease?.release();
       throw error;
     }
+    runControl.rememberMessageById(message);
     refreshLoadMetrics();
     const dwsStreamWatchAbort = new AbortController();
     const executionSignal = AbortSignal.any(
@@ -2266,6 +2314,7 @@ export async function setupDingTalkIngress(
   const handleBystanderMessage = async (
     message: InboundMessage,
   ): Promise<void> => {
+    message = await normalizeDwsEventSender(message);
     if (message.conversationType === '2') {
       if (message.conversationTitle?.trim()) {
         void groupDirectory
@@ -2331,15 +2380,24 @@ export async function setupDingTalkIngress(
         const staffId =
           resolvedStaffId !== undefined
             ? resolvedStaffId
-            : await whitelist
+            : (resolvedDwsEventStaffId(activationMessage) ??
+              (await whitelist
                 .resolveStaffId(
                   activationMessage.senderStaffId,
                   activationMessage.senderNick,
                   isDwsEventMessage(activationMessage) ? 'openId' : 'staffId',
                 )
-                .catch(() => null);
+                .catch(() => null)));
         const deliveryMessage = staffId
-          ? { ...activationMessage, cardDeliverUserId: staffId }
+          ? {
+              ...activationMessage,
+              senderStaffId: staffId,
+              cardDeliverUserId: staffId,
+              rawPayload: {
+                ...activationMessage.rawPayload,
+                senderStaffId: staffId,
+              },
+            }
           : activationMessage;
         const decision: BystanderEvaluationResult = {
           action: 'PROACTIVE_REPLY',

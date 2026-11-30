@@ -12,3 +12,22 @@ export function isStaffUserId(value: string | undefined): boolean {
     id !== 'admin-api'
   );
 }
+
+/** 从 dws_event 消息中提取已反查到的真实企业员工 staffId */
+export function resolvedDwsEventStaffId(message: {
+  rawPayload?: Record<string, unknown>;
+}): string | null {
+  const raw = message.rawPayload?.senderStaffId;
+  return typeof raw === 'string' && isStaffUserId(raw) ? raw.trim() : null;
+}
+
+/** 判断消息是否仍是未解析出企业员工 staffId 的 DWS 个人事件（仅含 openDingTalkId） */
+export function isUnresolvedDwsEventSender(message: {
+  senderStaffId: string;
+  rawPayload?: Record<string, unknown>;
+}): boolean {
+  return (
+    message.rawPayload?.source === 'dws_event' &&
+    resolvedDwsEventStaffId(message) === null
+  );
+}

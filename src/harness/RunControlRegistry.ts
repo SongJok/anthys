@@ -176,14 +176,18 @@ export class RunControlRegistry {
     const key = conversationKeyFor(message);
     this.lastMessages.delete(key);
     this.lastMessages.set(key, message);
-    if (message.messageId) {
-      this.messagesById.delete(message.messageId);
-      this.messagesById.set(message.messageId, message);
-    }
     if (this.lastMessages.size > this.lastMessageLimit) {
       const oldest = this.lastMessages.keys().next();
       if (!oldest.done) this.lastMessages.delete(oldest.value);
     }
+    this.rememberMessageById(message);
+  }
+
+  /** 仅按 messageId 登记消息快照（不覆盖群聊 lastMessages 顺序） */
+  public rememberMessageById(message: InboundMessage): void {
+    if (!message.messageId) return;
+    this.messagesById.delete(message.messageId);
+    this.messagesById.set(message.messageId, message);
     if (this.messagesById.size > this.lastMessageLimit) {
       const oldestById = this.messagesById.keys().next();
       if (!oldestById.done) this.messagesById.delete(oldestById.value);

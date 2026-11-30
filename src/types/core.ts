@@ -234,6 +234,8 @@ export interface ExecutionContext {
   senderStaffId: string;
   senderNick: string;
   conversationType: '1' | '2';
+  /** DWS 非 @ 群消息未能把 openDingTalkId 反查为企业员工 staffId 时为 true */
+  senderIdentityUnresolved?: boolean;
   /** 归一后的员工身份，工具据此读写个人偏好与任务归属 */
   personKey?: string;
   /** epoch ms，超过该时间点即视为预算耗尽 */

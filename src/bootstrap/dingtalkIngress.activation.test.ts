@@ -944,4 +944,51 @@ describe('dingtalkIngress 群激活集成装配', () => {
       }
     }
   });
+
+  it('dws_event 群消息在旁听入口把 openDingTalkId 归一为真实 staffId，并保留 rawPayload.senderOpenDingTalkId', async () => {
+    const h = await setupIngressHarness({
+      resolveStaffId: async (openId) =>
+        openId === 'open-user-1' ? '013526256623740528' : null,
+    });
+    await h.activationRegistry.touch('cid-group-1', { source: 'at', senderNick: '张三' });
+
+    await streamState.dwsOnMessage?.(
+      dwsInbound('dws-norm-1', '向我发起授权吧', {
+        rawPayload: {
+          source: 'dws_event',
+          senderOpenDingTalkId: 'open-user-1',
+        },
+      }),
+    );
+
+    expect(h.handleBystanderCalls).toHaveLength(1);
+    const received = h.handleBystanderCalls[0]!;
+    expect(received.senderStaffId).toBe('013526256623740528');
+    expect(received.cardDeliverUserId).toBe('013526256623740528');
+    expect(received.rawPayload.senderStaffId).toBe('013526256623740528');
+    expect(received.rawPayload.senderOpenDingTalkId).toBe('open-user-1');
+  });
+
+  it('dws_event 群消息无法解析 openDingTalkId 时保持未解析态，不误把 openId 当 staffId', async () => {
+    const h = await setupIngressHarness({
+      resolveStaffId: async () => null,
+    });
+    await h.activationRegistry.touch('cid-group-1', { source: 'at', senderNick: '张三' });
+
+    await streamState.dwsOnMessage?.(
+      dwsInbound('dws-unresolved-1', '继续查一下', {
+        rawPayload: {
+          source: 'dws_event',
+          senderOpenDingTalkId: 'open-user-1',
+        },
+      }),
+    );
+
+    expect(h.handleBystanderCalls).toHaveLength(1);
+    const received = h.handleBystanderCalls[0]!;
+    expect(received.senderStaffId).toBe('open-user-1');
+    expect(received.cardDeliverUserId).toBe('');
+    expect(received.rawPayload.senderStaffId).toBeUndefined();
+    expect(received.rawPayload.senderOpenDingTalkId).toBe('open-user-1');
+  });
 });

@@ -36,6 +36,7 @@ import {
 } from '../db/personSettingsSchema.js';
 import type { DrizzleScheduledTaskStore } from '../db/schedulerSchema.js';
 import { DrizzleUsageLedgerStore } from '../db/usageSchema.js';
+import { resolvedDwsEventStaffId } from '../dingtalk/userIds.js';
 import { GroupNotifyAllService } from '../groups/GroupNotifyAllService.js';
 import { GroupReportService } from '../groups/GroupReportService.js';
 import { GroupWorkspaceService } from '../groups/GroupWorkspaceService.js';
@@ -280,12 +281,15 @@ export async function setupMemoryAndBystander(
       );
     },
     refreshPolicy: (conversationId) => policyProvider.getPolicy(conversationId),
-    resolveStaffId: (message) =>
-      whitelist.resolveStaffId(
+    resolveStaffId: (message) => {
+      const resolved = resolvedDwsEventStaffId(message);
+      if (resolved) return Promise.resolve(resolved);
+      return whitelist.resolveStaffId(
         message.senderStaffId,
         message.senderNick,
         message.rawPayload.source === 'dws_event' ? 'openId' : 'staffId',
-      ),
+      );
+    },
     onVerdict: ({ verdict, threshold }) => {
       metrics.inc('group_activation_verdicts_total', {
         directed: String(verdict.directed),
