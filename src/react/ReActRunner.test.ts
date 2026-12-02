@@ -357,6 +357,10 @@ describe('ReActRunner', () => {
     expect(model.requests).toHaveLength(2);
     expect(result.answer).toContain('最大推理轮数');
     expect(result.answer).not.toContain('不应该继续');
+    expect(result.refusal).toEqual({
+      code: 'max-iterations',
+      message: result.answer,
+    });
     expect(events.at(-1)?.type).toBe('completed');
   });
 
@@ -412,6 +416,10 @@ describe('ReActRunner', () => {
     expect(result.answer).toContain('机器人不认可这个需求');
     expect(result.answer).toContain('已停止执行');
     expect(result.answer).not.toContain('不应该再被调用');
+    expect(result.refusal).toEqual({
+      code: 'tokens',
+      message: result.answer,
+    });
     expect(events.some((event) => event.type === 'answer_reset')).toBe(true);
     expect(events.at(-1)?.type).toBe('completed');
   });
@@ -468,6 +476,7 @@ describe('ReActRunner', () => {
     expect(model.requests[1]?.toolChoice).toBe('none');
     expect(result.answer).toContain('已交付已完成部分');
     expect(result.answer).not.toContain('机器人不认可这个需求');
+    expect(result.refusal).toBeUndefined();
   });
 
   it('policyOverride 的轮次上限生效', async () => {
@@ -533,6 +542,10 @@ describe('ReActRunner', () => {
     expect(requests).toHaveLength(1);
     expect(result.answer).toContain('机器人不认可这个需求');
     expect(result.answer).toContain('已停止执行');
+    expect(result.refusal).toEqual({
+      code: 'wall-time',
+      message: result.answer,
+    });
     expect(events.some((event) => event.type === 'answer_reset')).toBe(true);
     expect(events.at(-1)?.type).toBe('completed');
   });

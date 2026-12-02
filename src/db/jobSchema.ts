@@ -488,6 +488,25 @@ export class DrizzleAgentJobStore implements AgentJobStore {
     return rows.map(toJob);
   }
 
+  public async listScheduledRuns(
+    scheduledTaskId: string,
+    limit = 3,
+  ): Promise<AgentJob[]> {
+    const rows = await this.db
+      .select()
+      .from(agentJobs)
+      .where(
+        and(
+          eq(agentJobs.kind, 'scheduled'),
+          eq(agentJobs.status, 'succeeded'),
+          sql`${agentJobs.metadata}->>'scheduledTaskId' = ${scheduledTaskId}`,
+        ),
+      )
+      .orderBy(desc(agentJobs.createdAt))
+      .limit(Math.max(1, Math.min(limit, 10)));
+    return rows.map(toJob);
+  }
+
   public async appendEvent(input: {
     jobId: string;
     type: string;

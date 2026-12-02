@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { JobPauseError, JobRunner } from './JobRunner.js';
+import { JobFailError, JobPauseError, JobRunner } from './JobRunner.js';
 import type {
   AgentJob,
   AgentJobEvent,
@@ -302,6 +302,37 @@ describe('JobRunner', () => {
     expect(stored?.status).toBe('failed');
     expect(stored?.error).toBe('模型不可用');
     expect(failedJobs[0]?.id).toBe(job.id);
+    await runner.stop();
+  });
+
+  it('JobFailError 声明不可重试时直接失败，不消耗剩余重试次数', async () => {
+    const store = new MemoryJobStore();
+    const job = await store.enqueue({ ...sampleInput, maxAttempts: 3 });
+    let executions = 0;
+    let finished: (() => void) | undefined;
+    const done = new Promise<void>((resolve) => {
+      finished = resolve;
+    });
+    const runner = new JobRunner({
+      store,
+      intervalMs: 1_000,
+      now: () => 1_000,
+      execute: async () => {
+        executions += 1;
+        throw new JobFailError('运行时上限拒接（tokens）', false);
+      },
+      onFailed: async (failed) => {
+        expect(failed.error).toContain('运行时上限拒接');
+        finished?.();
+      },
+    });
+
+    await runner.start();
+    await done;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(executions).toBe(1);
+    expect((await store.get(job.id))?.status).toBe('failed');
     await runner.stop();
   });
 

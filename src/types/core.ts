@@ -454,6 +454,14 @@ export interface RunResult {
   usage: RunUsage;
   /** 看门狗最后采取的干预；暂停/取消时表示需要人工介入 */
   watchdog?: WatchdogOutcome;
+  /**
+   * 命中运行时硬上限被拒接（answer 是拒接文案而非执行结果）。
+   * 后台任务应据此判失败，不能把拒接文案当交付结果投递。
+   */
+  refusal?: {
+    code: 'tokens' | 'wall-time' | 'max-iterations';
+    message: string;
+  };
 }
 
 export interface StoredMessage {

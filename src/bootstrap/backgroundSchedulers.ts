@@ -11,7 +11,7 @@ import type { CardStreamer } from '../dingtalk/CardStreamer.js';
 import { isStaffUserId } from '../dingtalk/userIds.js';
 import type { GroupWorkspaceService } from '../groups/GroupWorkspaceService.js';
 import type { AgentHarness, HarnessLogger } from '../harness/AgentHarness.js';
-import { JobPauseError, JobRunner } from '../jobs/JobRunner.js';
+import { JobFailError, JobPauseError, JobRunner } from '../jobs/JobRunner.js';
 import { formatJobResultNotice } from '../jobs/JobService.js';
 import type { TaskResultMemory } from '../memory/TaskResultMemory.js';
 import type { PersonalAssistantService } from '../personal/PersonalAssistantService.js';
@@ -27,7 +27,7 @@ import type {
   SystemLoopStatus,
 } from '../types/admin-and-console.js';
 import type { InboundMessage } from '../types/core.js';
-import type { AgentJob, AgentJobStore } from '../types/jobs.js';
+import type { AgentJob, AgentJobStore, ScheduledRunDigest } from '../types/jobs.js';
 import type { AgentTaskStore } from '../types/tasks.js';
 import { isWorkerName } from '../types/workers.js';
 import {
@@ -36,6 +36,36 @@ import {
   errorText,
   splitForDelivery,
 } from './envHelpers.js';
+
+const DIGEST_LIMIT = 2;
+const DIGEST_CHARS = 400;
+
+/** 取同一调度任务的最近成功结果，注入下一次运行，避免重复查历史或漏掉上次交付 */
+async function loadScheduledRunDigests(
+  store: AgentJobStore,
+  taskId: string,
+): Promise<ScheduledRunDigest[]> {
+  if (!store.listScheduledRuns) return [];
+  try {
+    const runs = await store.listScheduledRuns(taskId, DIGEST_LIMIT + 1);
+    const digests: ScheduledRunDigest[] = [];
+    for (const run of runs) {
+      const answer = run.result?.answer?.trim();
+      if (!answer) continue;
+      digests.push({
+        finishedAt: run.finishedAt ?? run.createdAt,
+        answer:
+          answer.length > DIGEST_CHARS
+            ? `${answer.slice(0, DIGEST_CHARS)}…`
+            : answer,
+      });
+      if (digests.length >= DIGEST_LIMIT) break;
+    }
+    return digests;
+  } catch {
+    return [];
+  }
+}
 
 export interface BackgroundSchedulersDeps {
   configCenter: DynamicConfigCenter;
@@ -474,6 +504,13 @@ export function setupBackgroundSchedulers(
       if (result.watchdog?.action === 'pause') {
         throw new JobPauseError(result.watchdog.reason, result.watchdog.code);
       }
+      if (result.refusal) {
+        // 拒接文案不是执行结果：标记失败（定时任务不重试），由 onFailed 私信创建人
+        throw new JobFailError(
+          `运行时上限拒接（${result.refusal.code}）：${result.refusal.message}`,
+          job.kind !== 'scheduled',
+        );
+      }
       const metadata = {
         ...(worker ? { worker } : {}),
         ...(result.workerOutput ? { workerOutput: result.workerOutput } : {}),
@@ -611,6 +648,7 @@ export function setupBackgroundSchedulers(
       : targetStaffId;
     const creatorName = await resolveEmployeeDisplayName(creatorStaffId);
     metrics.inc('scheduled_task_runs_total', { kind: task.kind });
+    const previousResults = await loadScheduledRunDigests(jobStore, task.id);
 
     // prompt 类定时任务转入持久化后台队列异步执行，避免慢 LLM 调用阻塞调度器时钟 tick
     const enqueued = await jobStore.enqueue({
@@ -630,6 +668,7 @@ export function setupBackgroundSchedulers(
         scheduledTaskId: task.id,
         createdBy: task.createdBy,
         ...(creatorName ? { creatorNick: creatorName } : {}),
+        ...(previousResults.length > 0 ? { previousResults } : {}),
       },
     });
     logger.info(

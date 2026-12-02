@@ -21,6 +21,17 @@ export class JobPauseError extends Error {
   }
 }
 
+/** 执行层判定任务不可交付（如预算拒接），按失败落定；retryable=false 时不重试 */
+export class JobFailError extends Error {
+  constructor(
+    message: string,
+    public readonly retryable = true,
+  ) {
+    super(message);
+    this.name = 'JobFailError';
+  }
+}
+
 export interface JobExecutionContext {
   emit(event: AgentStreamEvent): void;
   signal: AbortSignal;
@@ -343,7 +354,7 @@ export class JobRunner {
         this.owner,
         job.fencingToken,
         message,
-        true,
+        error instanceof JobFailError ? error.retryable : true,
       );
       this.logger?.warn({ jobId: job.id, error: message }, 'job failed');
       if (failed) {

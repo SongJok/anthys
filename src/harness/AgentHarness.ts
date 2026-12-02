@@ -29,7 +29,8 @@ import type {
   RunUsage,
   TestcaseWorkspaceBinding,
 } from '../types/core.js';
-import type { AgentJob } from '../types/jobs.js';
+import type { AgentJob, ScheduledRunDigest } from '../types/jobs.js';
+import { formatShanghaiDateTime } from '../time/shanghaiTime.js';
 import type { TestcaseWorkspaceSnapshot } from '../types/testcase-workspace.js';
 import {
   isWorkerName,
@@ -220,6 +221,37 @@ export interface InvestigationHandleOptions {
 
 function emptyUsage(): RunUsage {
   return { totalTokens: 0, steps: 0, durationMs: 0 };
+}
+
+/** 定时任务历史窗口上限：后台播报用结果摘要衔接，不需要整窗群聊历史 */
+const SCHEDULED_JOB_HISTORY_WINDOW = 8;
+
+function scheduledRunMemoryLines(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const digests = raw.flatMap((item): ScheduledRunDigest[] => {
+    if (!item || typeof item !== 'object') return [];
+    const record = item as Record<string, unknown>;
+    if (typeof record.answer !== 'string' || !record.answer.trim()) return [];
+    return [
+      {
+        finishedAt:
+          typeof record.finishedAt === 'number' ? record.finishedAt : 0,
+        answer: record.answer.trim(),
+      },
+    ];
+  });
+  if (digests.length === 0) return [];
+  return [
+    '该定时任务最近已交付的结果（仅用于衔接和避免重复；按需直接沿用，不要原样复述）：',
+    ...digests.map(
+      (digest, index) =>
+        `- ${index === 0 ? '最近一次' : `前第 ${index + 1} 次`}${
+          digest.finishedAt > 0
+            ? `（${formatShanghaiDateTime(digest.finishedAt)}）`
+            : ''
+        }：${digest.answer}`,
+    ),
+  ];
 }
 
 export function conversationKeyFor(message: InboundMessage): string {
@@ -969,9 +1001,16 @@ export class AgentHarness {
       },
     });
 
+    const windowMessages =
+      job.kind === 'scheduled'
+        ? Math.min(
+            this.historyWindow(message.conversationType),
+            SCHEDULED_JOB_HISTORY_WINDOW,
+          )
+        : this.historyWindow(message.conversationType);
     const history = await repository.recentMessages(
       conversation.id,
-      this.historyWindow(message.conversationType),
+      windowMessages,
     );
     const memoryContext = await this.buildMemoryContext({
       message,
@@ -997,6 +1036,7 @@ export class AgentHarness {
             WORKER_OUTPUT_CONTRACT,
           ]
         : []),
+      ...scheduledRunMemoryLines(job.metadata.previousResults),
       '请独立完成需求，在最终回答中给出可交付结果、关键依据与后续建议；不要输出“稍后马上”之类的过程承诺。',
       `后台任务 ID：${job.id}`,
       `任务需求：${text}`,
@@ -1004,7 +1044,7 @@ export class AgentHarness {
     const messages = assembler.build({
       persona,
       history,
-      windowMessages: this.historyWindow(message.conversationType),
+      windowMessages,
       userText: jobInstruction,
       now: this.now,
       memoryContext,
@@ -1117,8 +1157,9 @@ export class AgentHarness {
     }
     const finalAnswer = workerOutput?.summary ?? result.answer;
     const paused = result.watchdog?.action === 'pause';
+    const refused = result.refusal !== undefined;
 
-    if (!paused) {
+    if (!paused && !refused) {
       await repository.appendMessage({
         conversationId: conversation.id,
         role: 'assistant',
@@ -1164,7 +1205,7 @@ export class AgentHarness {
       'agent job completed',
     );
 
-    if (!paused) {
+    if (!paused && !refused) {
       this.scheduleMemoryMaintenance(
         conversation.id,
         message,

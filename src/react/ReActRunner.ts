@@ -408,6 +408,7 @@ export class ReActRunner implements AgentEngine {
     let steps = 0;
     let halted: string | undefined;
     let refusal: string | undefined;
+    let refusalInfo: RunResult['refusal'];
     let skipFinalTurn = false;
     let stopped = false;
     let toolsDisabled = false;
@@ -422,11 +423,16 @@ export class ReActRunner implements AgentEngine {
     const injectedInstructionIds = new Set<string>();
 
     // 放宽预算的长任务（测试用例编写）命中上限时交付已完成部分，而不是拒接整个需求
-    const haltForBudget = (cause: string, buildRefusal: () => string): void => {
+    const haltForBudget = (
+      cause: string,
+      buildRefusal: () => string,
+      code: NonNullable<RunResult['refusal']>['code'],
+    ): void => {
       if (extendedBudget) {
         halted = `${cause}已完成的内容仍然保留，请交付已完成部分并说明剩余工作与继续方式。`;
       } else {
         refusal = buildRefusal();
+        refusalInfo = { code, message: refusal };
         skipFinalTurn = true;
       }
     };
@@ -619,6 +625,7 @@ export class ReActRunner implements AgentEngine {
                 tokens: totalTokens,
                 policy,
               }),
+            'wall-time',
           );
           break;
         }
@@ -627,6 +634,7 @@ export class ReActRunner implements AgentEngine {
             `本次已达到最大推理轮数（${maxIterations}）。`,
             () =>
               `机器人已达到单次运行的最大推理轮数（${maxIterations}），已停止执行。请缩小问题范围或拆成更小的任务后重试。`,
+            'max-iterations',
           );
           break;
         }
@@ -702,6 +710,7 @@ export class ReActRunner implements AgentEngine {
               tokens: totalTokens,
               policy,
             });
+            refusalInfo = { code: 'wall-time', message: refusal };
             skipFinalTurn = true;
             break;
           }
@@ -858,6 +867,7 @@ export class ReActRunner implements AgentEngine {
                   tokens: totalTokens,
                   policy,
                 }),
+              decision.haltCode === 'tokens' ? 'tokens' : 'wall-time',
             );
           } else {
             halted = decision.haltReason;
@@ -970,6 +980,7 @@ export class ReActRunner implements AgentEngine {
         model: this.options.model.modelName,
         usage,
         ...(watchdogOutcome ? { watchdog: watchdogOutcome } : {}),
+        ...(refusalInfo ? { refusal: refusalInfo } : {}),
       };
     } catch (error) {
       if (runController.signal.aborted) {
@@ -995,6 +1006,7 @@ export class ReActRunner implements AgentEngine {
           model: this.options.model.modelName,
           usage,
           ...(watchdogOutcome ? { watchdog: watchdogOutcome } : {}),
+          ...(refusalInfo ? { refusal: refusalInfo } : {}),
         };
       }
       const message = error instanceof Error ? error.message : String(error);

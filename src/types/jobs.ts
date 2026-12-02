@@ -23,6 +23,12 @@ export interface AgentJobResult {
   metadata?: Record<string, unknown>;
 }
 
+/** 定时任务上次交付结果的摘要，入队时注入，帮助模型衔接并少走工具步骤 */
+export interface ScheduledRunDigest {
+  finishedAt: number;
+  answer: string;
+}
+
 export interface AgentJob {
   id: string;
   conversationId: string;
@@ -121,6 +127,11 @@ export interface AgentJobStore {
   cancel(jobId: string): Promise<AgentJob | null>;
   get(jobId: string): Promise<AgentJob | null>;
   list(input?: ListJobsInput): Promise<AgentJob[]>;
+  /** 同一 scheduledTaskId 的最近成功执行（用于给下一次运行注入历史结果摘要） */
+  listScheduledRuns?(
+    scheduledTaskId: string,
+    limit?: number,
+  ): Promise<AgentJob[]>;
   appendEvent(input: {
     jobId: string;
     type: string;
